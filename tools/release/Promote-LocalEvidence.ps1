@@ -24,7 +24,7 @@ if (!$pr.merged_at -or $pr.state -cne 'closed' -or $pr.base.ref -cne 'main' -or
     throw 'PR merge identity or source Full evidence does not match current main.'
 }
 $helper = Join-Path $project 'tools/ci/local_verification.py'
-& $Python $helper preflight-promotion --root $project --head $head --base $source.base --evidence $EvidencePath
+& $Python $helper preflight-promotion --root $project --head $head --base $source.base --evidence $EvidencePath --pr-number $PullRequestNumber
 if ($LASTEXITCODE -ne 0) { throw 'Source evidence or identical-tree preflight failed.' }
 foreach ($name in @('SONAR_ORGANIZATION','SONAR_PROJECT_KEY','SONAR_TOKEN')) {
     if (![Environment]::GetEnvironmentVariable($name)) { throw "Missing $name; configure it locally." }
@@ -58,6 +58,7 @@ if ((Get-FileHash -LiteralPath $liveCoverage -Algorithm SHA256).Hash.ToLowerInva
 @{report=$coverageRelative;sha256=$coverageHash.ToLowerInvariant()} | ConvertTo-Json |
     Set-Content -LiteralPath (Join-Path $stage 'coverage-input.json') -Encoding utf8
 $oldJava = $env:JAVA_HOME
+$started = [datetime]::UtcNow
 $timer = [Diagnostics.Stopwatch]::StartNew()
 try {
     $env:JAVA_HOME = (Resolve-Path -LiteralPath $JavaHome).Path
@@ -72,6 +73,7 @@ try {
     if ((Get-FileHash -LiteralPath $liveCoverage -Algorithm SHA256).Hash.ToLowerInvariant() -cne $coverageHash.ToLowerInvariant()) {
         throw 'Main Sonar JaCoCo report changed during analysis; promotion cannot use this result.'
     }
+    & (Join-Path $project 'tools/Save-SonarReceipt.ps1') -Project $project -Head $head -Branch main -PullRequestNumber 0 -OutputDirectory $stage -StartedUtc $started
     Assert-LocalReleaseMain $client $project $head
     & $Python $helper promote --root $project --head $head --base $source.base --evidence $EvidencePath `
         --destination $OutputDirectory --pr-number $PullRequestNumber --sonar-log $log --sonar-seconds $timer.Elapsed.TotalSeconds

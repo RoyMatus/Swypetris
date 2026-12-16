@@ -9,6 +9,23 @@ from unittest.mock import patch
 import local_verification as gate
 
 
+PASSED_LOGS = {
+    'python': 'Ran 1 test in 0.1s\n\nOK\n',
+    'pester': 'Tests Passed: 1, Failed: 0, Skipped: 0, Inconclusive: 0, NotRun: 0\n',
+    'sonar': '> Task :sonar\nBUILD SUCCESSFUL in 10s\n',
+    'launcher-smoke': 'Events injected: 1\n',
+    'install-debug': 'Success\n',
+    'android': 'Android checks passed: 1 passed, 0 skipped (executed).\n',
+    'quality-reports': 'Quality reports verified: 1 JVM tests, nonempty JaCoCo, lint, detekt\n',
+}
+
+
+def receipt(log, head, branch, number):
+    return dict(schema=1, projectKey='RoyMatus_Swypetris', head=head, branch=branch, base='main',
+                pullRequestNumber=number, analysisId='analysis-' + head, taskId='task-' + head,
+                status='OK', logSha256=hashlib.sha256(log.read_bytes()).hexdigest())
+
+
 class LocalCommitTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -96,6 +113,52 @@ class LocalEvidenceTests(unittest.TestCase):
         self.path.write_text(json.dumps(self.doc))
         return gate.validate(self.path, self.root, 'a'*40, 'b'*40, **kwargs)
 
+    def test_shared_changes_cannot_omit_either_tool_suite(self):
+        cases = Path(__file__).parents[1] / 'tests/fixtures/verification-plans.json'
+        from select_checks import inventory, build_plan
+        sources = inventory(Path(__file__).resolve().parents[2])
+        for case in json.loads(cases.read_text()):
+            plan = build_plan(case['paths'], sources, case['mode'])
+            with self.subTest(case=case['name']):
+                self.assertEqual(plan['stages'], case['stages'])
+                self.assertEqual(plan['selection']['mode'], case['android'])
+                self.assertEqual(case['stages'], gate.required(case['mode'], plan['selection']))
+            if case['name'] in ('runner', 'manifest'):
+                for omitted in ('python', 'pester'):
+                    with self.subTest(case=case['name'], omitted=omitted):
+                        self.assertIn(omitted, gate.required('PR', dict(self.selection, mode='full')))
+                        self.choose.return_value = plan['selection']
+                        self.doc['selection'] = plan['selection']
+                        self.doc['checks'] = [dict(name=n, result='passed', log=n+'.log') for n in case['stages'] if n != omitted]
+                        with self.assertRaisesRegex(ValueError, 'Full'):
+                            self.validate()
+                        self.doc['mode'] = 'Full'
+                        with self.assertRaisesRegex(ValueError, 'Missing'):
+                            self.validate()
+                        self.doc['mode'] = 'PR'
+
+    def test_empty_and_foreign_log_rejected_even_when_hashed(self):
+        for name, data in [('whitespace.log', b'  '), ('other.log', b'passed')]:
+            with self.subTest(name=name):
+                (self.root / name).write_bytes(data)
+                self.doc['files'][name] = hashlib.sha256(data).hexdigest()
+                self.doc['checks'][0]['log'] = name
+                with self.assertRaises(ValueError):
+                    self.validate()
+
+    def test_tool_order_and_real_results_are_required(self):
+        self.selection['github_scripts'] = 'true'
+        for name in ('pester', 'python'):
+            file = name+'.log'
+            (self.root / file).write_bytes(b'no tests run')
+            self.doc['files'][file] = hashlib.sha256(b'no tests run').hexdigest()
+            self.doc['checks'].append(dict(name=name, result='passed', log=file))
+        with self.assertRaisesRegex(ValueError, 'order'):
+            self.validate()
+        self.doc['checks'][1:] = reversed(self.doc['checks'][1:])
+        with self.assertRaisesRegex(ValueError, 'Python'):
+            self.validate()
+
     def test_valid_documentation_evidence(self):
         self.assertEqual(self.validate()['result'], 'passed')
 
@@ -137,8 +200,9 @@ class LocalEvidenceTests(unittest.TestCase):
         self.selection['github_scripts'] = 'true'
         for name in ('python', 'pester'):
             filename = name + '.log'
-            (self.root / filename).write_bytes(b'passed')
-            self.doc['files'][filename] = hashlib.sha256(b'passed').hexdigest()
+            content = PASSED_LOGS[name].encode()
+            (self.root / filename).write_bytes(content)
+            self.doc['files'][filename] = hashlib.sha256(content).hexdigest()
             self.doc['checks'].append(dict(name=name, result='passed', log=filename))
         self.assertEqual(self.validate()['result'], 'passed')
         self.doc['checks'].pop()
@@ -155,7 +219,7 @@ class LocalEvidenceTests(unittest.TestCase):
 
     def test_full_requires_tools_and_android(self):
         selected = dict(self.selection, mode='full')
-        self.assertEqual(gate.required('Full', selected), {'whitespace','python','pester','source-inventory','quality','quality-reports','sonar','android','install-debug','launcher-smoke'})
+        self.assertEqual(set(gate.required('Full', selected)), {'whitespace','python','pester','source-inventory','quality','quality-reports','sonar','android','install-debug','launcher-smoke'})
 
 
 class PromotionStructureTests(unittest.TestCase):
@@ -179,7 +243,12 @@ class PromotionStructureTests(unittest.TestCase):
         self.source_dir = Path(self.temp.name) / 'original'
         self.source_dir.mkdir()
         self.log = self.source_dir / 'sonar.log'
-        self.log.write_text('PR quality gate passed')
+        self.log.write_text(PASSED_LOGS['sonar'])
+        self.receipt = self.source_dir / 'sonar-receipt.json'
+        self.receipt.write_text(json.dumps(receipt(self.log, self.source_head, 'feature', 42)))
+        self.preflight = self.source_dir / 'preflight.json'
+        self.preflight.write_text(json.dumps(dict(result='passed', device=dict(api=35, ready=True),
+                                                  analysis=dict(branch='feature', pullRequestNumber=42, remoteMain=self.base))))
         self.original = self.source_dir / 'evidence.json'
         self.source = dict(schema=1, mode='Full', result='passed', platform='Windows',
                            head=self.source_head, base=self.base,
@@ -187,7 +256,8 @@ class PromotionStructureTests(unittest.TestCase):
                            files={'sonar.log': hashlib.sha256(self.log.read_bytes()).hexdigest()})
         self.original.write_text(json.dumps(self.source))
         self.fresh = Path(self.temp.name) / 'main-sonar.log'
-        self.fresh.write_text('Main quality gate passed')
+        self.fresh.write_text(PASSED_LOGS['sonar'].replace('10s', '9s'))
+        self.fresh.with_name('sonar-receipt.json').write_text(json.dumps(receipt(self.fresh, self.main_head, 'main', 0)))
 
     def git(self, *args):
         return subprocess.check_output(['git', '-C', str(self.root), *args], text=True, stderr=subprocess.PIPE).strip()
@@ -195,6 +265,25 @@ class PromotionStructureTests(unittest.TestCase):
     def commit(self, message='fixture'):
         self.git('add', 'README.md')
         self.git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', message)
+
+    def test_analysis_rejects_mismatched_gate_identity_device_or_missing_proof(self):
+        doc = dict(self.source, files=dict(self.source['files'], **{'preflight.json': '', 'sonar-receipt.json': ''}))
+        gate.validate_analysis(self.source_dir, doc, 42)
+        for path, key, wrong in [
+                (self.receipt, 'status', 'ERROR'), (self.receipt, 'branch', 'other'),
+                (self.receipt, 'projectKey', 'foreign'), (self.receipt, 'logSha256', '0'*64),
+                (self.receipt, 'pullRequestNumber', 11), (self.receipt, 'analysisId', ''),
+                (self.receipt, 'head', self.main_head), (self.preflight, 'device', dict(ready=True, api=34)),
+                (self.preflight, 'analysis', dict(branch='feature', remoteMain=self.main_head, pullRequestNumber=42))]:
+            with self.subTest(key=key):
+                original = path.read_text()
+                path.write_text(json.dumps(dict(json.loads(original), **{key: wrong})))
+                with self.assertRaises(ValueError):
+                    gate.validate_analysis(self.source_dir, doc, 42)
+                path.write_text(original)
+        del doc['files']['sonar-receipt.json']
+        with self.assertRaisesRegex(ValueError, 'fresh'):
+            gate.validate_analysis(self.source_dir, doc, 42)
 
     def test_promotes_identical_tree_with_bound_original_and_fresh_main_sonar(self):
         destination = Path(self.temp.name) / 'promoted'
@@ -236,15 +325,14 @@ class PromotionStructureTests(unittest.TestCase):
                         release_scripts='false', ci_scripts='false', windows_release_tools='false')
         self.source['selection'] = selected
         identity = 'ru.itoltec.swypetris.SmokeTest#launch'
-        files = {}
-        for name in gate.required('Full', selected):
+        files = {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in (self.receipt, self.preflight)}
+        stages = gate.stage_ids('full', True)
+        for name in stages:
             path = self.source_dir / (name + '.log')
             if name == 'quality':
-                path.write_text('\n'.join('> Task ' + task for task in gate.QUALITY_TASKS))
-            elif name == 'sonar':
-                path.write_text('PR quality gate passed')
+                path.write_text('\n'.join('> Task ' + task for task in gate.QUALITY_TASKS) + '\nBUILD SUCCESSFUL in 1s')
             else:
-                path.write_text(name + ' passed')
+                path.write_text(PASSED_LOGS.get(name, name + ' passed'))
             files[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
         for name, data in {
             'android/TEST-SmokeTest.xml': b'<testsuite><testcase classname="ru.itoltec.swypetris.SmokeTest" name="launch"/></testsuite>',
@@ -257,17 +345,21 @@ class PromotionStructureTests(unittest.TestCase):
             files[name] = hashlib.sha256(data).hexdigest()
         self.source['files'] = files
         self.source['checks'] = [dict(name=name, result='passed', log=name + '.log', durationSeconds=1)
-                                 for name in gate.required('Full', selected)]
+                                 for name in stages]
         self.original.write_text(json.dumps(self.source))
         destination = Path(self.temp.name) / 'promoted-full'
         with patch.object(gate, 'selection', return_value=selected), \
              patch.object(gate, 'validate_source_inventory'), \
-             patch.object(gate, 'validate_jvm_inventory'), \
+             patch.object(gate, 'validate_jvm_inventory', return_value=1), \
              patch('full_regression_proof.validate_quality'), \
              patch.object(gate, 'test_inventory', return_value={identity}):
             output = gate.promote(self.original, self.root, self.main_head, self.base,
                                   destination, 42, self.fresh, 3.5)
             self.assertEqual(gate.validate(output, self.root, self.main_head, self.base, full=True)['schema'], 2)
+            with self.assertRaisesRegex(ValueError, 'promotion purpose'):
+                gate.validate(output, self.root, self.main_head, self.base, pr_number=42)
+            with self.assertRaisesRegex(ValueError, 'preflight'):
+                gate.preflight_promotion(self.original, self.root, self.main_head, self.base, 43)
             (destination / 'source/quality.log').write_text('tampered')
             with self.assertRaises(ValueError):
                 gate.validate(output, self.root, self.main_head, self.base, full=True)
@@ -316,6 +408,6 @@ class LocalReportContractTests(unittest.TestCase):
                 return '<testsuite><testcase classname="example.ExampleTest" name="first"/>'+second+'</testsuite>'
             report.write_text(xml('<testcase classname="example.ExampleTest" name="second"/>'))
             gate.validate_jvm_inventory(root, root/'build')
-            for second in ('', '<testcase classname="example.ExampleTest" name="second"><skipped/></testcase>'):
+            for second in ('', '<testcase classname="example.ExampleTest" name="first"/><testcase classname="example.ExampleTest" name="second"/>', '<testcase classname="example.ExampleTest" name="second"><skipped/></testcase>'):
                 report.write_text(xml(second))
                 with self.assertRaises(ValueError): gate.validate_jvm_inventory(root, root/'build')

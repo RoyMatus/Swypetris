@@ -1,0 +1,8 @@
+[
+  {"name":"documentation","paths":["README.md"],"mode":"PR","android":"none","stages":["whitespace"],"requiresFull":false},
+  {"name":"tool","paths":["tools/Update-Issue.ps1"],"mode":"PR","android":"none","stages":["whitespace","python","pester"],"requiresFull":false},
+  {"name":"selected","paths":["app/src/main/java/ru/itoltec/swypetris/DigitalScore.kt"],"mode":"PR","android":"selected","stages":["whitespace","source-inventory","quality","quality-reports","sonar","install-debug","launcher-smoke","android"],"requiresFull":false},
+  {"name":"runner","paths":["tools/Invoke-LocalChecks.ps1"],"mode":"PR","android":"full","stages":["whitespace","source-inventory","python","pester","quality","quality-reports","sonar","install-debug","launcher-smoke","android"],"requiresFull":true},
+  {"name":"manifest","paths":["app/src/main/AndroidManifest.xml"],"mode":"PR","android":"full","stages":["whitespace","source-inventory","python","pester","quality","quality-reports","sonar","install-debug","launcher-smoke","android"],"requiresFull":true},
+  {"name":"full","paths":["README.md"],"mode":"Full","android":"full","stages":["whitespace","source-inventory","python","pester","quality","quality-reports","sonar","install-debug","launcher-smoke","android"],"requiresFull":true}
+]
