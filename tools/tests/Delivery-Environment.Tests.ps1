@@ -39,6 +39,43 @@ exit /b $(if ($Failure) { 7 } else { 0 })
     }
 }
 Describe 'Checked Git execution' {
+    BeforeAll {
+        # Other suites load fixture copies named Verification. Give only our
+        # launcher a distinct module identity so Pester never mocks a sibling.
+        $launcher = Join-Path $TestDrive 'DeliveryGit.psm1'
+        Copy-Item -LiteralPath "$PSScriptRoot/../Verification.psm1" -Destination $launcher
+        Import-Module $launcher -Function Invoke-CheckedGit -Prefix Delivery -Force
+    }
+    AfterAll { Remove-Module DeliveryGit }
+    It 'chooses the first application once and preserves arguments with spaces' {
+        $git = (Get-Command git -CommandType Application -All)[0].Source
+        $folder = Join-Path $TestDrive 'two applications'
+        $null = New-Item -ItemType Directory -Path $folder
+        $second = Join-Path $folder (Split-Path $git -Leaf)
+        Set-Content -LiteralPath $second 'not executable'
+        Mock Get-Command -ModuleName DeliveryGit -ParameterFilter { $Name -eq 'git' } {
+            [pscustomobject]@{Source=$git}
+            [pscustomobject]@{Source=$second}
+        }
+        Invoke-DeliveryCheckedGit $folder @('-c','test.message=with spaces','config','--get','test.message') | Should -BeExactly 'with spaces'
+        Should -Invoke Get-Command -ModuleName DeliveryGit -Exactly -Times 1 -ParameterFilter { $Name -eq 'git' }
+    }
+    It 'reports missing Git separately from an exit or timeout' {
+        Mock Get-Command -ModuleName DeliveryGit -ParameterFilter { $Name -eq 'git' } { }
+        { Invoke-DeliveryCheckedGit $TestDrive @('--version') } | Should -Throw '*Git application not found*'
+    }
+    It 'identifies unavailable Python before starting GitHub or signing checks' {
+        { & "$PSScriptRoot/../release/Test-DeliveryEnvironment.ps1" -JavaHome $TestDrive -Python (Join-Path $TestDrive 'absent-python') } |
+            Should -Throw '*Python application not found*'
+    }
+    It 'does not launch a Store placeholder' -Skip:(!$IsWindows) {
+        $folder = Join-Path $TestDrive 'Microsoft/WindowsApps'
+        $null = New-Item -ItemType Directory $folder -Force
+        $aliasPath = Join-Path $folder 'python.exe'
+        Set-Content $aliasPath ''
+        { & "$PSScriptRoot/../release/Test-DeliveryEnvironment.ps1" -JavaHome $TestDrive -Python $aliasPath } |
+            Should -Throw '*Windows Store alias*'
+    }
     It 'returns successful output and rejects nonzero results' {
         Invoke-CheckedGit $TestDrive @('--version') | Should -Match '^git version '
         { Invoke-CheckedGit $TestDrive @('not-a-real-git-command') } | Should -Throw '*exit*'

@@ -2,13 +2,48 @@
 
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import wait_for_android_ci as gate
 from wait_for_android_ci import gate_result
+
+
+class NativeEnvironmentTests(unittest.TestCase):
+    def test_git_init_survives_each_release_fixture(self):
+        # A Windows environment round-trip can drop empty native variables.
+        # Keep the synthetic configuration and any damage in a child process.
+        probe = """
+import subprocess, sys, tempfile, unittest
+sys.path.insert(0, 'tools/ci')
+def check_git(phase):
+    with tempfile.TemporaryDirectory() as repo:
+        result = subprocess.run(['git', 'init', '-q', repo], capture_output=True)
+        if result.returncode:
+            sys.exit('git init failed ' + phase)
+check_git('before mock')
+case = unittest.defaultTestLoader.loadTestsFromName(sys.argv[1])
+result = case.run(unittest.TestResult())
+if result.testsRun != 1 or not result.wasSuccessful() or result.skipped:
+    sys.exit('release fixture failed')
+check_git('after mock')
+"""
+        env = dict(os.environ, GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="credential.helper",
+                   GIT_CONFIG_VALUE_0="")
+        for case in (
+            "test_full_regression_proof.FullRegressionProofTests.test_mixed_full_selection_can_produce_complete_evidence",
+            "test_release_context.ReleaseContextTests.test_provenance_binds_verified_source_and_release_attempt",
+            "test_release_gate.ReleaseGateCliTests.test_default_sha_uses_environment",
+        ):
+            with self.subTest(case=case):
+                result = subprocess.run([sys.executable, "-c", probe, case], env=env,
+                                        capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class ReleaseGateTests(unittest.TestCase):
@@ -46,8 +81,9 @@ class ReleaseGateCliTests(unittest.TestCase):
                            run_id=7, attempt=2, artifact_id=11, artifact_digest='sha256:abc',
                            mode='full', instrumentation='success', smoke='success')
         self.output = Path('app/build/ci/verified-main-regression.json')
-        environment = patch.dict(os.environ, GITHUB_REPOSITORY='example/repo',
-                                 GITHUB_SHA='b' * 40, GITHUB_TOKEN='test-placeholder')
+        fixture = dict(GITHUB_REPOSITORY='example/repo', GITHUB_SHA='b' * 40,
+                       GITHUB_TOKEN='test-placeholder')
+        environment = patch.object(gate, 'os', SimpleNamespace(environ=fixture))
         environment.start()
         self.addCleanup(environment.stop)
 
