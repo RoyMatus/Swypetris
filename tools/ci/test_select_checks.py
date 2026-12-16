@@ -9,6 +9,42 @@ from verify_android_results import verify
 
 
 class SelectionTests(unittest.TestCase):
+    def test_shared_inputs_always_require_tool_regression(self):
+        for path in ("app/src/main/AndroidManifest.xml", "tools/Invoke-LocalChecks.ps1",
+                     "gradle.properties", "unknown", "tools/ci/check_plan.py"):
+            with self.subTest(path=path):
+                result = select([path])
+                self.assertEqual("full", result["mode"])
+                self.assertEqual("true", result["ci_scripts"])
+                self.assertEqual("true", result["windows_release_tools"])
+
+    def test_direct_production_regressions(self):
+        for source, expected in {
+            "DigitalScore": {"DigitalScoreRenderingTest"},
+            "ShareAppDialog": {"ShareDialogInteractionTest"},
+            "GameStorage": {"ConnectedSessionTest"},
+            "AppUpdates": {"StoreComplianceTest", "AutomaticUpdatesTest"},
+        }.items():
+            with self.subTest(source=source):
+                result = select([f"app/src/main/java/ru/itoltec/swypetris/{source}.kt"])
+                self.assertEqual("selected", result["mode"])
+                self.assertTrue(expected <= {item.split(".")[-1] for item in result["android"].split(",")})
+
+    def test_helpers_route_to_consumers_and_opt_ins_never_become_filters(self):
+        for source, expected in {
+            "ArtworkLayerAssertions": {"BackgroundRenderingTest", "HudLayeringTest", "NextQueueTest"},
+            "HoldMaterialAssertions": {"BorderlessHudTest"},
+            "ThemeSoundAudition": {"ThemeSoundIntegrationTest"},
+            "FireworkRenderingTest": set(), "MaterialFrameEvidenceTest": set(),
+            "MenuFrameEvidenceTest": set(), "SignedUpdateScenarioTest": set(),
+            "EnergyScenarioTest": set(),
+        }.items():
+            with self.subTest(source=source):
+                result = select([f"app/src/androidTest/java/ru/itoltec/swypetris/{source}.kt"])
+                actual = {item.split(".")[-1] for item in result["android"].split(",")}
+                self.assertNotIn(source, actual)
+                self.assertTrue(expected | {"SmokeTest"} <= actual)
+
     def test_fruit_quantity_labels_cover_formatting_and_rendered_hud(self):
         result = select(["app/src/main/java/ru/itoltec/swypetris/FruitQuantityLabel.kt"])
         self.assertEqual("selected", result["mode"])
