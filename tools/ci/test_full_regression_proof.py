@@ -85,7 +85,7 @@ class FullRegressionProofTests(unittest.TestCase):
         outputs = select(["app/src/main/AndroidManifest.xml",
                           "app/src/main/java/ru/itoltec/swypetris/GameEngine.kt"])
         steps = {name: {"outcome": "success"} for name in
-                 ("changes", "dependencies", "detekt", "build", "jvm", "quality_reports", "sonar", "device")}
+                 ("changes", "dependencies", "ci_scripts", "detekt", "build", "jvm", "quality_reports", "sonar", "device")}
         environment = {"CHECK_OUTPUTS": json.dumps(outputs), "CHECK_STEPS": json.dumps(steps),
                        "GITHUB_SHA": SHA, "GITHUB_REPOSITORY": REPOSITORY,
                        "GITHUB_WORKFLOW_REF": self.evidence["workflow_ref"],
