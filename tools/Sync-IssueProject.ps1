@@ -13,19 +13,30 @@ param(
     [ValidateRange(1, 1000000)][int]$ProjectNumber = 7,
     [string]$OpenStatus = 'Backlog',
     [string]$CompletedStatus = 'Done',
+    [int[]]$IssueNumbers,
     [switch]$Inspect
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Repository -cne 'RoyMatus/Swypetris' -or $ProjectOwner -cne 'RoyMatus' -or $ProjectNumber -ne 7) {
+    throw 'Unexpected Swypetris repository or project.'
+}
 Import-Module (Join-Path $PSScriptRoot 'GitHub-Api.psm1') -Force
 $client = New-GitHubClient -Repository $Repository
+
+if ($PSBoundParameters.ContainsKey('IssueNumbers')) {
+    if (!$Inspect) { throw 'Explicit issue graph reads require -Inspect.' }
+    Import-Module (Join-Path $PSScriptRoot 'harness/IssueGraph.psm1')
+    return Get-IssueGraph -Client $client -IssueNumbers $IssueNumbers -IncludeContent
+}
 
 function Get-ProjectSnapshot {
     $query = @'
 query($owner: String!, $number: Int!, $after: String) {
   user(login: $owner) {
+    login
     projectV2(number: $number) {
-      id
+      id number url
       title
       fields(first: 100) {
         nodes { ... on ProjectV2SingleSelectField { id name options { id name } } }
@@ -37,7 +48,7 @@ query($owner: String!, $number: Int!, $after: String) {
         nodes {
           id
           isArchived
-          content { ... on Issue { id number repository { nameWithOwner } } }
+          content { __typename ... on Issue { id number repository { nameWithOwner } } }
           fieldValues(first: 100) {
             nodes { ... on ProjectV2ItemFieldSingleSelectValue { name field { ... on ProjectV2FieldCommon { name } } } }
             pageInfo { hasNextPage }
@@ -50,21 +61,33 @@ query($owner: String!, $number: Int!, $after: String) {
 '@
     $items = @()
     $after = $null
+    $cursors = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     do {
         try {
             $data = Invoke-GitHubGraphQL -Client $client -Query $query -Variables @{ owner = $ProjectOwner; number = $ProjectNumber; after = $after }
         } catch {
-            if ($_.Exception.Message -notmatch 'INSUFFICIENT_SCOPES') { throw }
-            throw 'GitHub Project access is unavailable. Use read:project for inspection and project for synchronization.'
+            if ($_.Exception.Message -notmatch 'INSUFFICIENT_SCOPES|FORBIDDEN') { throw }
+            throw 'ProjectAccessError: GitHub Project access is unavailable. Use read:project for inspection and project for synchronization.'
         }
         $project = $data.user.projectV2
-        if (!$project.id) { throw "User project $ProjectOwner/$ProjectNumber was not found." }
+        if (!$project.id) { throw 'ProjectAccessError: GitHub Project access is unavailable.' }
+        if ($data.user.login -cne $ProjectOwner -or $project.number -ne 7 -or
+            $project.url -cne 'https://github.com/users/RoyMatus/projects/7' -or $project.id -cne 'PVT_kwHOAPYCks4Bk5rX') {
+            throw 'Unexpected project identity.'
+        }
+        foreach ($page in $project.views,$project.fields,$project.items) {
+            if ($page.pageInfo.hasNextPage -isnot [bool] -or $null -eq $page.nodes) { throw 'Incomplete project page.' }
+        }
+        foreach ($item in $project.items.nodes) {
+            if (!$item.id -or !$item.content.__typename -or $item.content.__typename -eq 'RedactedProjectV2Item' -or
+                $item.fieldValues.pageInfo.hasNextPage -isnot [bool]) { throw 'Inaccessible project item.' }
+        }
         if ($project.views.pageInfo.hasNextPage) { throw 'More than 100 project views exist; refusing to report incomplete filters.' }
         if ($project.fields.pageInfo.hasNextPage) { throw 'More than 100 project fields exist; refusing to inspect an incomplete schema.' }
         if (@($project.items.nodes | Where-Object { $_.fieldValues.pageInfo.hasNextPage }).Count) { throw 'More than 100 item field values exist; refusing to assess incomplete statuses.' }
         $items += @($project.items.nodes | Where-Object { $_ })
         $next = $project.items.pageInfo.endCursor
-        if ($project.items.pageInfo.hasNextPage -and (!$next -or $next -eq $after)) { throw 'Project pagination did not advance.' }
+        if ($project.items.pageInfo.hasNextPage -and (!$next -or !$cursors.Add($next))) { throw 'Project pagination did not advance.' }
         $after = $next
     } while ($project.items.pageInfo.hasNextPage)
     [pscustomobject]@{ Id = $project.id; Title = $project.title; Items = $items; Views = @($project.views.nodes); Fields = @($project.fields.nodes) }

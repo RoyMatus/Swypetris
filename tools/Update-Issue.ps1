@@ -36,114 +36,50 @@ $ErrorActionPreference = 'Stop'
 if (($IncludeContent -or $ListOptions) -and -not $Inspect) {
     throw '-IncludeContent and -ListOptions require -Inspect.'
 }
-$parts = $Repository.Split('/')
-if ($parts.Count -ne 2 -or !$parts[0] -or !$parts[1]) { throw 'Repository must have the form owner/name.' }
+if ($Repository -cne 'RoyMatus/Swypetris' -or $ProjectNumber -ne 7) { throw 'Unexpected Swypetris repository or project.' }
 Import-Module (Join-Path $PSScriptRoot 'GitHub-Api.psm1') -Force
 $client = New-GitHubClient -Repository $Repository
 
-function Get-ProjectItem {
-    $query = @'
-query($owner: String!, $repo: String!, $number: Int!) {
-  repository(owner: $owner, name: $repo) {
-    issue(number: $number) {
-      projectItems(first: 100) {
-        nodes {
-          id
-          project { id number }
-          fieldValues(first: 100) {
-            nodes {
-              ... on ProjectV2ItemFieldSingleSelectValue {
-                name
-                field { ... on ProjectV2FieldCommon { name } }
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-}
-'@
-    try {
-        $data = Invoke-GitHubGraphQL -Client $client -Query $query -Variables @{ owner = $parts[0]; repo = $parts[1]; number = $IssueNumber }
-    } catch {
-        if ($_.Exception.Message -notmatch 'INSUFFICIENT_SCOPES') { throw }
-        throw 'GitHub Project access is unavailable. Set GH_TOKEN with read:project for inspection and project for updates.'
-    }
-    if (!$data.repository.issue) { throw "Issue $Repository#$IssueNumber was not found." }
-    $items = @($data.repository.issue.projectItems.nodes | Where-Object { $_.project.number -eq $ProjectNumber })
-    if ($items.Count -ne 1) { throw "Expected one project item for issue #$IssueNumber in project #$ProjectNumber; found $($items.Count)." }
-    return $items[0]
-}
+Import-Module (Join-Path $PSScriptRoot 'harness/ProjectReader.psm1')
+Import-Module (Join-Path $PSScriptRoot 'harness/IssueGraph.psm1')
 
 function Get-ProjectValues {
-    $item = Get-ProjectItem
+    $board = Get-VerifiedIssueProject -Client $client -IssueNumber $IssueNumber -IssueId $issue.node_id
+    $item = $board.Item
+    if (!$item.id -or $item.isArchived) { throw 'No active item for this issue in the verified project.' }
     $values = @{}
     foreach ($value in $item.fieldValues.nodes) {
         if ($value.field.name -in @('Status', 'Work Type', 'Priority')) { $values[$value.field.name] = $value.name }
     }
     return [pscustomobject]@{
         Item = $item
+        Fields = $board.Fields
         Status = $values['Status']
         WorkType = $values['Work Type']
         Priority = $values['Priority']
     }
 }
 
-$issue = Invoke-GitHubRest -Client $client -Method Get -Path "issues/$IssueNumber"
-if (!$issue.id) { throw "Issue $Repository#$IssueNumber was not found." }
-$milestones = @()
-if ($ListOptions -or $MilestoneTitle) {
-    $milestones = @(Invoke-GitHubRestPaged -Client $client -Path 'milestones?state=all')
-}
 if ($Inspect) {
-    $blockedBy = @(Invoke-GitHubRestPaged -Client $client -Path "issues/$IssueNumber/dependencies/blocked_by")
-    $blocking = @(Invoke-GitHubRestPaged -Client $client -Path "issues/$IssueNumber/dependencies/blocking")
-    $availableLabels = if ($ListOptions) { @(Invoke-GitHubRestPaged -Client $client -Path 'labels') } else { @() }
-    $comments = if ($IncludeContent) { @(Invoke-GitHubRestPaged -Client $client -Path "issues/$IssueNumber/comments") } else { @() }
-    $linksQuery = @'
-query($owner: String!, $repo: String!, $number: Int!) {
-  repository(owner: $owner, name: $repo) {
-    issue(number: $number) {
-      parent { number }
-      linkedBranches(first: 100) { nodes { ref { name } } }
+    $graph = Get-IssueGraph -Client $client -IssueNumbers $IssueNumber -IncludeContent:$IncludeContent
+    $inspection = $graph.Issues[0]
+    $milestones = @()
+    $labels = @()
+    if ($ListOptions -and !$inspection.ReadError) {
+        $milestones = @(Invoke-GitHubRestPaged -Client $client -Path 'milestones?state=all')
+        $labels = @(Invoke-GitHubRestPaged -Client $client -Path 'labels')
     }
-  }
-}
-'@
-    $links = (Invoke-GitHubGraphQL -Client $client -Query $linksQuery -Variables @{ owner = $parts[0]; repo = $parts[1]; number = $IssueNumber }).repository.issue
-    $project = $null
-    $projectAccessError = $null
-    try { $project = Get-ProjectValues } catch {
-        if ($_.Exception.Message -notmatch 'GitHub Project access is unavailable') { throw }
-        $projectAccessError = $_.Exception.Message
-    }
-    $inspection = [ordered]@{
-        Issue = "$Repository#$IssueNumber"
-        Title = $issue.title
-        State = $issue.state
-        Labels = @($issue.labels | ForEach-Object { $_.name })
-        Assignees = @($issue.assignees | ForEach-Object { $_.login })
-        Milestone = $issue.milestone.title
-        BlockedBy = @($blockedBy | Where-Object { $_ } | ForEach-Object { $_.number })
-        Blocking = @($blocking | Where-Object { $_ } | ForEach-Object { $_.number })
-        ParentIssue = $links.parent.number
-        LinkedBranches = @($links.linkedBranches.nodes | ForEach-Object { $_.ref.name })
-        ProjectStatus = $project.Status
-        ProjectWorkType = $project.WorkType
-        ProjectPriority = $project.Priority
-        ProjectAccessError = $projectAccessError
+    $inspection | Add-Member -NotePropertyMembers @{
         AvailableMilestones = @($milestones | ForEach-Object { "#$($_.number) $($_.title) [$($_.state); $($_.description)]" })
-        AvailableLabels = @($availableLabels | ForEach-Object { foreach ($label in @($_)) { $label.name } })
+        AvailableLabels = @($labels | ForEach-Object name)
+        Relations = $graph.Relations
     }
-    if ($IncludeContent) {
-        $inspection.Body = $issue.body
-        $inspection.Comments = @($comments | ForEach-Object {
-            [pscustomobject]@{ Author = $_.user.login; Body = $_.body; CreatedAt = $_.created_at; Url = $_.html_url }
-        })
-    }
-    [pscustomobject]$inspection
+    return $inspection
 }
+$issue = Invoke-GitHubRest -Client $client -Method Get -Path "issues/$IssueNumber"
+if (!$issue.id -or $issue.pull_request -or $issue.number -ne $IssueNumber -or
+    $issue.html_url -cne "https://github.com/$Repository/issues/$IssueNumber") { throw 'Issue target identity mismatch.' }
+if ($MilestoneTitle) { $milestones = @(Invoke-GitHubRestPaged -Client $client -Path 'milestones?state=all') }
 if ($MilestoneTitle -and $PSBoundParameters.ContainsKey('MilestoneNumber')) {
     throw 'Specify MilestoneTitle or MilestoneNumber, not both.'
 }
@@ -158,21 +94,10 @@ if ($State -eq 'closed' -and !$PullRequestUrl) {
 
 $projectUpdates = @{ Status = $Status; 'Work Type' = $WorkType; Priority = $Priority }
 if (@($projectUpdates.Values | Where-Object { $_ }).Count -gt 0) {
-    $item = Get-ProjectItem
-    $projectId = $item.project.id
-    $itemId = $item.id
-    $fieldQuery = @'
-query($id: ID!) {
-  node(id: $id) {
-    ... on ProjectV2 {
-      fields(first: 100) {
-        nodes { ... on ProjectV2SingleSelectField { id name options { id name } } }
-      }
-    }
-  }
-}
-'@
-    $fields = (Invoke-GitHubGraphQL -Client $client -Query $fieldQuery -Variables @{ id = $projectId }).node.fields.nodes
+    $values = Get-ProjectValues
+    $projectId = $values.Item.project.id
+    $itemId = $values.Item.id
+    $fields = $values.Fields
     $updateMutation = @'
 mutation($project: ID!, $item: ID!, $field: ID!, $option: String!) {
   updateProjectV2ItemFieldValue(input: {

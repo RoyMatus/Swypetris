@@ -55,9 +55,14 @@ function Invoke-GitHubRestPaged {
 
     $separator = if ($Path.Contains('?')) { '&' } else { '?' }
     $page = 1
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     do {
         $response = @(Invoke-GitHubRest -Client $Client -Method Get -Path "${Path}${separator}per_page=100&page=$page")
         $items = @(foreach ($entry in $response) { foreach ($item in @($entry)) { $item } })
+        if ($items.Count -eq 100) {
+            $key = $items | ConvertTo-Json -Depth 6 -Compress -WarningAction SilentlyContinue
+            if (!$seen.Add($key)) { throw 'REST pagination did not advance.' }
+        }
         foreach ($item in $items) { Write-Output $item }
         $page++
     } while ($items.Count -eq 100)
@@ -71,12 +76,14 @@ function Invoke-GitHubGraphQL {
     )
 
     $body = @{ query = $Query; variables = $Variables } | ConvertTo-Json -Depth 12 -Compress
-    $result = Invoke-RestMethod -Uri 'https://api.github.com/graphql' -Method Post -Headers $Client.Headers -ContentType 'application/json' -Body $body
+    $result = Invoke-RestMethod -Uri 'https://api.github.com/graphql' -Method Post -Headers $Client.Headers -ContentType 'application/json' -Body $body -TimeoutSec 60 -ErrorAction Stop
     if ($result.errors) {
         $messages = @($result.errors | ForEach-Object { $_.message })
         if (@($result.errors | Where-Object { $_.type -eq 'INSUFFICIENT_SCOPES' }).Count -gt 0) {
             throw 'GitHub GraphQL access is unavailable (INSUFFICIENT_SCOPES). Check the token permissions.'
         }
+        if (@($result.errors | Where-Object type -eq 'RATE_LIMITED').Count) { throw 'GitHub GraphQL RATE_LIMITED.' }
+        if (@($result.errors | Where-Object type -eq 'FORBIDDEN').Count) { throw 'GitHub GraphQL FORBIDDEN.' }
         throw ($messages -join '; ')
     }
     return $result.data

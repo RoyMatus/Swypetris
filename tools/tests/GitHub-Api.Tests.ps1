@@ -7,6 +7,27 @@ BeforeAll {
 }
 
 Describe 'Issue project synchronization' {
+    It 'rejects a repeated full REST page without unbounded requests' {
+        InModuleScope GitHub-Api {
+            $script:pageCalls = 0
+            Mock Invoke-GitHubRest {
+                if (++$script:pageCalls -gt 2) { throw 'Read too far' }
+                1..100 | ForEach-Object { @{id=$_} }
+            }
+            { Invoke-GitHubRestPaged -Client @{} -Path 'issues' } | Should -Throw '*pagination*'
+            Should -Invoke Invoke-GitHubRest -Times 2 -Exactly -ParameterFilter { $Method -eq 'Get' }
+        }
+    }
+    It 'distinguishes permission loss from rate limits on partial responses' {
+        InModuleScope GitHub-Api {
+            Mock Invoke-RestMethod { @{data=@{partial=$true};errors=@(@{type=$script:issueErrorType;message='Unavailable'})} }
+            foreach ($kind in @('FORBIDDEN','RATE_LIMITED','INSUFFICIENT_SCOPES')) {
+                $script:issueErrorType=$kind
+                { Invoke-GitHubGraphQL -Client @{Headers=@{}} -Query 'query { viewer { login } }' -Variables @{} } |
+                    Should -Throw "*$kind*"
+            }
+        }
+    }
     It 'passes offline membership, pagination, preview, and permission checks' {
         $output = & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'Sync-IssueProject.Checks.ps1')
         $LASTEXITCODE | Should -Be 0
