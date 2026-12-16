@@ -10,11 +10,22 @@ $project = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 Import-Module (Join-Path $project 'tools/Verification.psm1') -Force
 Import-Module (Join-Path $project 'tools/GitHub-Api.psm1') -Force
 . (Join-Path $PSScriptRoot 'Release-Verification.ps1')
+$interpreters = @(Get-Command -Name $Python -CommandType Application -All -ErrorAction SilentlyContinue)
+if (!$interpreters.Count) { throw 'Python application not found. Supply -Python with an installed interpreter.' }
+$interpreter = $interpreters[0].Source
+if ($IsWindows -and $interpreter -match '\\Microsoft\\WindowsApps\\python(?:3(?:\.\d+)?)?\.exe$') {
+    throw 'Windows Store alias selected. Supply -Python with the installed interpreter executable.'
+}
+$pythonVersion = & $interpreter -c 'import sys; print(sys.version.split()[0]); sys.exit(sys.version_info < (3, 10))'
+if ($LASTEXITCODE -ne 0 -or $pythonVersion -notmatch '^\d+\.\d+\.\d+\w*$') { throw 'Python 3.10 or newer is required.' }
+$gitVersion = Invoke-CheckedGit $project @('--version')
+if ($gitVersion -notmatch '^git version ([0-9][0-9a-zA-Z.-]*)$') { throw 'Unexpected Git version response.' }
+$gitVersion = $Matches[1]
 $jdk = Resolve-ReleaseJavaHome $JavaHome
-$null = & (Join-Path $jdk 'bin/java.exe') -version 2>&1
+$java = @(& (Join-Path $jdk 'bin/java.exe') -version 2>&1) -join ' '
 if ($LASTEXITCODE -ne 0) { throw 'Selected Java cannot start.' }
-$null = & $Python -c 'import sys; assert sys.version_info >= (3, 10)'
-if ($LASTEXITCODE -ne 0) { throw 'Python 3.10 or newer is required; Windows Store aliases are not interpreters.' }
+if ($java -notmatch 'version "(21(?:\.\d+)*)"') { throw 'Selected Java must be JDK 21.' }
+$javaVersion = $Matches[1]
 foreach ($path in @('platform-tools/adb.exe','emulator/emulator.exe')) {
     if (!(Test-Path -LiteralPath (Join-Path $SdkDirectory $path) -PathType Leaf)) { throw "Missing Android SDK tool: $path" }
 }
@@ -33,7 +44,9 @@ $capabilities = Get-GitHubRepositoryCapabilities $client
 $main = Invoke-GitHubRest -Client $client -Method Get -Path 'git/ref/heads/main'
 $head = Invoke-CheckedGit $project @('rev-parse','HEAD')
 $localMain = Invoke-CheckedGit $project @('rev-parse','refs/remotes/origin/main')
-[pscustomobject]@{ checkout=$project; head=$head;
+[pscustomobject]@{ head=$head;
+    gitVersion=$gitVersion; gitApplications=@(Get-Command git -CommandType Application -All).Count;
+    pythonVersion=$pythonVersion; pythonApplications=$interpreters.Count; javaVersion=$javaVersion;
     branch=(Invoke-CheckedGit $project @('branch','--show-current'));
     dirty=[bool](Invoke-CheckedGit $project @('status','--porcelain'));
     remoteMain=$main.object.sha; trackingMain=$localMain;

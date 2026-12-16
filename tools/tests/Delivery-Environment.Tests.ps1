@@ -39,6 +39,35 @@ exit /b $(if ($Failure) { 7 } else { 0 })
     }
 }
 Describe 'Checked Git execution' {
+    It 'chooses the first application once and preserves arguments with spaces' {
+        $git = (Get-Command git -CommandType Application -All)[0].Source
+        $folder = Join-Path $TestDrive 'two applications'
+        $null = New-Item -ItemType Directory -Path $folder
+        $second = Join-Path $folder (Split-Path $git -Leaf)
+        Set-Content -LiteralPath $second 'not executable'
+        Mock Get-Command -ModuleName Verification -ParameterFilter { $Name -eq 'git' } {
+            [pscustomobject]@{Source=$git}
+            [pscustomobject]@{Source=$second}
+        }
+        Invoke-CheckedGit $folder @('-c','test.message=with spaces','config','--get','test.message') | Should -BeExactly 'with spaces'
+        Should -Invoke Get-Command -ModuleName Verification -Exactly -Times 1 -ParameterFilter { $Name -eq 'git' }
+    }
+    It 'reports missing Git separately from an exit or timeout' {
+        Mock Get-Command -ModuleName Verification -ParameterFilter { $Name -eq 'git' } { }
+        { Invoke-CheckedGit $TestDrive @('--version') } | Should -Throw '*Git application not found*'
+    }
+    It 'identifies unavailable Python before starting GitHub or signing checks' {
+        { & "$PSScriptRoot/../release/Test-DeliveryEnvironment.ps1" -JavaHome $TestDrive -Python (Join-Path $TestDrive 'absent-python') } |
+            Should -Throw '*Python application not found*'
+    }
+    It 'does not launch a Store placeholder' -Skip:(!$IsWindows) {
+        $folder = Join-Path $TestDrive 'Microsoft/WindowsApps'
+        $null = New-Item -ItemType Directory $folder -Force
+        $aliasPath = Join-Path $folder 'python.exe'
+        Set-Content $aliasPath ''
+        { & "$PSScriptRoot/../release/Test-DeliveryEnvironment.ps1" -JavaHome $TestDrive -Python $aliasPath } |
+            Should -Throw '*Windows Store alias*'
+    }
     It 'returns successful output and rejects nonzero results' {
         Invoke-CheckedGit $TestDrive @('--version') | Should -Match '^git version '
         { Invoke-CheckedGit $TestDrive @('not-a-real-git-command') } | Should -Throw '*exit*'

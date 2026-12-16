@@ -77,7 +77,15 @@ function Invoke-CheckedGit {
     param([Parameter(Mandatory)][string]$Project,
         [Parameter(Mandatory)][string[]]$Arguments,
         [ValidateRange(1,600)][int]$TimeoutSeconds = 60)
-    $info = [Diagnostics.ProcessStartInfo]::new((Get-Command git -CommandType Application -ErrorAction Stop).Source)
+    # Get-Command -All returns applications in execution precedence order.
+    # Never concatenate paths or fall through to a second Git after a failure.
+    $applications = @(Get-Command git -CommandType Application -All -ErrorAction SilentlyContinue)
+    if (!$applications.Count) { throw 'Git application not found on PATH.' }
+    $executable = $applications[0].Source
+    if (![IO.Path]::IsPathFullyQualified($executable) -or !(Test-Path -LiteralPath $executable -PathType Leaf)) {
+        throw 'Selected Git application is unavailable.'
+    }
+    $info = [Diagnostics.ProcessStartInfo]::new($executable)
     $info.WorkingDirectory = (Resolve-Path -LiteralPath $Project).Path
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
