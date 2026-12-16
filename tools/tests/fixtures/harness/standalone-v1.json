@@ -1,0 +1,42 @@
+{
+  "schema": 1,
+  "repository": "RoyMatus/Swypetris",
+  "snapshotId": "51d48b25-bd11-43ab-ac23-ce1149dbf8c5",
+  "predecessorIds": [],
+  "observedUtc": "2026-01-02T03:04:05.0000000Z",
+  "kind": "Issue",
+  "issue": 41,
+  "parent": null,
+  "workerId": "worker-1",
+  "ownership": [
+    "tools/harness/TaskSummary.psm1"
+  ],
+  "dependencies": [
+    39
+  ],
+  "baseRef": "main",
+  "branch": "codex/41-private-summary",
+  "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "tested": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "integrated": null,
+  "dirty": false,
+  "decisions": [
+    "Preserve existing behavior"
+  ],
+  "risks": [
+    "Verification incomplete"
+  ],
+  "nextStep": "Verify",
+  "checks": [
+    {
+      "suite": "Pester",
+      "reason": "Changed tooling",
+      "outcome": "Interrupted",
+      "durationSeconds": null,
+      "count": null,
+      "reuse": "Unknown"
+    }
+  ],
+  "sources": [],
+  "advisoryOnly": true
+}

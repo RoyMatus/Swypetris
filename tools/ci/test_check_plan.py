@@ -41,6 +41,45 @@ class PlanTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.plan("README.md", purpose="Preview")
 
+    def test_isolated_harness_prs_require_both_tool_suites(self):
+        examples = {
+            352: ["tools/harness/TaskSummary.psm1", "tools/harness/task-summary-v1.schema.json"],
+            353: ["tools/harness/HandoffStore.psm1", "tools/Save-TaskHandoff.ps1"],
+            357: ["tools/Get-TaskGuidance.ps1", "tools/harness/TaskGuidance.psm1",
+                  "tools/harness/task-guidance-v1.schema.json"],
+            358: ["tools/ci/test_harness_workflow.py"],
+        }
+        for ticket, paths in examples.items():
+            with self.subTest(ticket=ticket):
+                plan = self.plan(*paths)
+                self.assertEqual(["whitespace", "python", "pester"], plan["stages"])
+                self.assertFalse(plan["requiresFull"])
+                self.assertEqual("none", plan["selection"]["mode"])
+                self.assertEqual("", plan["selection"]["android"])
+                self.assertEqual("true", plan["selection"]["github_scripts"])
+                self.assertEqual("true", plan["selection"]["windows_release_tools"])
+                self.assertEqual(["local-tools"] * len(paths), [r["reason"] for r in plan["reasons"]])
+                self.assertEqual(FULL, self.plan(*paths, purpose="Full")["stages"])
+
+    def test_harness_changes_cannot_narrow_mixed_or_unreviewed_inputs(self):
+        isolated = "tools/harness/TaskSummary.psm1"
+        for other in ("tools/harness/EpicDelivery.psm1", "tools/harness/TaskSummaryNew.psm1",
+                      "tools/harness/task-summary-v2.schema.json", "tools/ci/test_harness_other.py",
+                      "tools/ci/check_plan.py", "tools/ci/test_check_plan.py", "tools/ci/select_checks.py",
+                      "tools/ci/local_verification.py", "tools/Invoke-LocalChecks.ps1",
+                      MAIN + "DigitalScore.kt", "app/src/main/AndroidManifest.xml", "build.gradle.kts"):
+            with self.subTest(other=other):
+                plan = self.plan(isolated, other)
+                self.assertTrue(plan["requiresFull"])
+                self.assertEqual(FULL, plan["stages"])
+                self.assertEqual("", plan["selection"]["android"])
+        tools = self.plan(isolated, "README.md", "tools/tests/TaskSummary.Tests.ps1",
+                          "tools/release/Release-Verification.ps1")
+        self.assertEqual(["whitespace", "python", "pester"], tools["stages"])
+        self.assertEqual("true", tools["selection"]["release_scripts"])
+        self.assertEqual("true", tools["selection"]["windows_release_tools"])
+        self.assertEqual("selected", self.plan(MAIN + "DigitalScore.kt")["selection"]["mode"])
+
     def test_real_inventory_and_reviewed_full_only_classes(self):
         self.assertFalse(self.inv["unresolved"])
         self.assertEqual(248, sum(map(len, self.inv["android"].values())))
