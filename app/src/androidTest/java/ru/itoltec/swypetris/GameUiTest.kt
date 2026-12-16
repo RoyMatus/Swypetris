@@ -44,16 +44,6 @@ class GameUiTest {
     /** Возвращает ту же модель, которой владеет проверяемая Activity. */
     private fun model() = ViewModelProvider(compose.activity)[GameViewModel::class.java]
 
-    // The Activity can be idle before window focus starts the intro clock.
-    // Menu actions stay hidden from semantics until the intro actually ends.
-    private fun clickInitialMenuAction(tag: String) {
-        val current = compose.runOnIdle { model() }
-        // Android supplies focus. After the first frame, Compose owns the remaining animation.
-        compose.waitUntil(10000) { current.launchIntroMillis > 0L }
-        compose.mainClock.advanceTimeUntil(LaunchIntroMotion.DURATION) { !current.launchIntroPending }
-        compose.onNodeWithTag(tag).assertIsDisplayed().performClick()
-    }
-
     /** Пересоздание контактов сохраняет экран, портретную ориентацию и приостановленную партию. */
     @Test fun contactsSurviveRecreation() {
         compose.runOnIdle { model().newGame(); model().navigation.contacts() }
@@ -98,7 +88,7 @@ class GameUiTest {
             oldHints = model().hintsEnabled
         }
         try {
-            clickInitialMenuAction("settings")
+            compose.clickInitialMenuAction("settings")
             compose.onNodeWithTag("sound").performScrollTo().performClick()
             compose.onNodeWithTag("vibration").performScrollTo().performClick()
             compose.onNodeWithTag("hints").performScrollTo().performClick()
@@ -128,7 +118,7 @@ class GameUiTest {
     }
 
     @Test fun settingsRowsRespondToWholeTarget() {
-        clickInitialMenuAction("settings")
+        compose.clickInitialMenuAction("settings")
         var originalHints = false
         compose.runOnIdle {
             originalHints = model().hintsEnabled
@@ -150,7 +140,7 @@ class GameUiTest {
 
     /** Two taps step down without rotating; Back opens the ordinary menu. */
     @Test fun twoTapsStepDownAndBackPreservesGame() {
-        clickInitialMenuAction("newGame")
+        compose.clickInitialMenuAction("newGame")
         var rotation = -1
         var y = 0
         compose.runOnIdle {
@@ -178,7 +168,7 @@ class GameUiTest {
 
     /** Короткий свайп вниз фиксирует фигуру, перезапуск обнуляет поле и очки. */
     @Test fun dropRestartAndMenuNavigation() {
-        clickInitialMenuAction("newGame")
+        compose.clickInitialMenuAction("newGame")
         compose.onNodeWithTag("score").assertTextEquals("0")
         val density = compose.activity.resources.displayMetrics.density
         val slop = android.view.ViewConfiguration.get(compose.activity).scaledTouchSlop / density
@@ -210,7 +200,7 @@ class GameUiTest {
 
     /** Пересоздание Activity сохраняет поле и ставит игру на паузу. */
     @Test fun activityRecreationKeepsGamePaused() {
-        clickInitialMenuAction("newGame")
+        compose.clickInitialMenuAction("newGame")
         var previous: GameState? = null
         compose.runOnIdle {
             model().input.command(GameCommand.HARD_DROP)
@@ -251,7 +241,7 @@ class GameUiTest {
 
     /** Поле, сетка и жесты используют одну область ниже строки состояния. */
     @Test fun boardFillsPortraitWindowUnderNavigation() {
-        clickInitialMenuAction("newGame")
+        compose.clickInitialMenuAction("newGame")
         compose.runOnIdle {
             assertEquals(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, compose.activity.requestedOrientation)
             assertEquals(Configuration.ORIENTATION_PORTRAIT, compose.activity.resources.configuration.orientation)
