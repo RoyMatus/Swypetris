@@ -12,6 +12,9 @@ param(
     [string]$OutputDirectory
 )
 $ErrorActionPreference = 'Stop'
+if ($PullRequestUrl -and $PullRequestUrl -cnotmatch '^https://github\.com/RoyMatus/Swypetris/pull/[1-9]\d*\z') {
+    throw 'PullRequestUrl must reference a Swypetris pull request.'
+}
 Import-Module (Join-Path $PSScriptRoot 'Development-Review.psm1') -Force
 $project = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 if (!$OutputDirectory) { $OutputDirectory = Join-Path $project "app/build/verification/ticket-$Issue" }
