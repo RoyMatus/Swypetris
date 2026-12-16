@@ -26,7 +26,7 @@ class ReuseEvidenceTests(unittest.TestCase):
             path = root / 'evidence.json'
             path.write_text(json.dumps(doc))
             with patch.object(gate, 'clean'), patch.object(gate, 'selection', return_value=selected):
-                with self.assertRaisesRegex(ValueError, 'checkpoint'):
+                with self.assertRaisesRegex(ValueError, 'eligible'):
                     gate.validate(path, root, doc['head'], doc['base'])
 
 
@@ -56,6 +56,99 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(result['reuse']['origin'], str(self.reports.resolve()))
         self.assertEqual((destination / 'python.log').read_bytes(), b'tests passed')
         self.assertTrue((destination / result['reuse']['checkpoint']).is_file())
+
+    def test_hash_bound_empty_log_and_incomplete_runtime_do_not_export(self):
+        for case in ('blank output', 'missing runtime', 'missing inputs'):
+            with self.subTest(case=case):
+                identity = dict(self.identity)
+                if case == 'missing runtime':
+                    identity['runtime'] = {'python': '3.12'}
+                if case == 'missing inputs':
+                    identity['inputs'] = {}
+                (self.reports / 'python.log').write_bytes(b'   ' if case == 'blank output' else b'passed')
+                old = checkpoint.record(self.root / case, self.identity, 'python', self.check,
+                                        self.reports, ['python.log'])
+                path = Path(old['checkpoint'])
+                checkpoint.write(path, dict(checkpoint.load(path), fingerprint=identity))
+                dest = self.root / ('resume-' + case)
+                with self.assertRaises(ValueError):
+                    checkpoint.reuse(path, checkpoint.digest(path), identity, dest)
+                self.assertFalse(dest.exists())
+
+    def test_hash_bound_nonreusable_stages_are_diagnostic_only(self):
+        for stage in ('whitespace', 'source-inventory', 'sonar', 'install-debug', 'launcher-smoke', 'android'):
+            with self.subTest(stage=stage):
+                log = stage + '.log'
+                (self.reports / log).write_bytes(b'passed')
+                check = dict(name=stage, log=log, result='passed', durationSeconds=2)
+                deps = {key: 'e'*64 for key in checkpoint.DEPENDENCIES[stage]}
+                old = checkpoint.record(self.root / stage, self.identity, stage, check, self.reports, [log], deps)
+                with self.assertRaisesRegex(ValueError, 'eligible'):
+                    checkpoint.reuse(Path(old['checkpoint']), old['checkpointSha256'], self.identity,
+                                     self.root / ('resume-' + stage), deps)
+                self.assertTrue(Path(old['checkpoint']).is_file())
+
+    def test_final_gate_rejects_self_consistent_prohibited_claim(self):
+        log = 'whitespace.log'
+        (self.reports / log).write_bytes(b'passed')
+        check = dict(name='whitespace', log=log, result='passed', durationSeconds=2)
+        old = checkpoint.record(self.reports / 'checkpoints/whitespace', self.identity, 'whitespace', check,
+                                self.reports, [log])
+        checkpoint.write(self.reports / 'fingerprint.json', self.identity)
+        claim = dict(checkpoint='checkpoints/whitespace/checkpoint.json', checkpointSha256=old['checkpointSha256'],
+                     origin=str(self.reports.resolve()), originalDurationSeconds=2)
+        files = {f.relative_to(self.reports).as_posix(): checkpoint.digest(f)
+                 for f in self.reports.rglob('*') if f.is_file()}
+        doc = dict(self.identity, checks=[dict(check, reuse=claim)], files=files)
+        with self.assertRaisesRegex(ValueError, 'eligible'):
+            checkpoint.validate_reused_checks(self.reports / 'evidence.json', doc)
+
+    def test_unbound_sibling_and_noncanonical_paths_fail_closed(self):
+        for name in ('/file', '../file', 'a/../file', 'a//file', './file', 'C:relative', 'C:/absolute',
+                     'a\\b', 'name:stream', 'trailing.', 'trailing ', 'nul.txt', '//server/share'):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                checkpoint.bound(self.root, name)
+        manifest = self.record()
+        (self.store / 'extra').write_bytes(b'unbound')
+        with self.assertRaisesRegex(ValueError, 'Unbound'):
+            checkpoint.reuse(Path(manifest['checkpoint']), manifest['checkpointSha256'],
+                             self.identity, self.root / 'resumed')
+
+    def test_linked_inputs_are_not_snapshots(self):
+        old = self.record()
+        report = self.store / 'files/python.log'
+        report.unlink()
+        os.link(self.reports / 'python.log', report)
+        with self.assertRaisesRegex(ValueError, 'link'):
+            checkpoint.reuse(Path(old['checkpoint']), old['checkpointSha256'], self.identity, self.root / 'resumed')
+
+    def test_interruption_never_leaves_partial_export_or_replaces_prior_files(self):
+        old = self.record()
+        original = Path(old['checkpoint']).read_bytes()
+        dest = self.root / 'resumed'
+        dest.mkdir()
+        (dest / 'existing.log').write_bytes(b'keep')
+        # Manifest, snapshot log and exported log. Interrupt on either side of every copy.
+        copy = shutil.copyfileobj
+        for position in range(3):
+            for after in (False, True):
+                with self.subTest(position=position, after=after):
+                    attempted = 0
+                    def interrupt(src, dst, *args, **kwargs):
+                        nonlocal attempted
+                        attempted += 1
+                        if attempted == position + 1 and not after:
+                            raise OSError('before')
+                        copy(src, dst, *args, **kwargs)
+                        if attempted == position + 1:
+                            raise OSError('after')
+                    with patch.object(shutil, 'copyfileobj', interrupt), self.assertRaises(OSError):
+                        checkpoint.reuse(Path(old['checkpoint']), old['checkpointSha256'], self.identity, dest)
+                    self.assertEqual([p.relative_to(dest).as_posix() for p in dest.rglob('*') if p.is_file()], ['existing.log'])
+                    self.assertEqual((dest / 'existing.log').read_bytes(), b'keep')
+                    self.assertEqual(Path(old['checkpoint']).read_bytes(), original)
+        result = checkpoint.reuse(Path(old['checkpoint']), old['checkpointSha256'], self.identity, dest)
+        self.assertGreaterEqual(result['reuse']['validationSeconds'], 0)
 
     def test_fingerprint_binds_source_selection_tool_bytes_and_runtime(self):
         (self.root / 'tools').mkdir()
@@ -123,6 +216,82 @@ class CheckpointTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'dependency'):
             checkpoint.reuse(Path(manifest['checkpoint']), manifest['checkpointSha256'], self.identity, self.root / 'resumed', dict(dependencies, quality='0'*64))
 
+    def quality_fixture(self):
+        from full_regression_proof import QUALITY_FILES
+        files = ['quality.log', 'app/build/outputs/apk/debug/app-debug.apk',
+                 'app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk',
+                 'app/build/test-results/testDebugUnitTest/TEST-Fixture.xml']
+        files.extend('app/build/' + name for name in sorted(QUALITY_FILES))
+        for name in files:
+            report = self.reports / name
+            report.parent.mkdir(parents=True, exist_ok=True)
+            report.write_bytes(b'build output')
+        check = dict(name='quality', result='passed', durationSeconds=2, log='quality.log')
+        return checkpoint.record(self.store, self.identity, 'quality', check, self.reports, files)
+
+    def test_quality_requires_live_apks_complete_snapshot_and_same_dependency(self):
+        old = self.quality_fixture()
+        path, digest = Path(old['checkpoint']), old['checkpointSha256']
+        dest = self.root / 'resumed'
+        apk = self.reports / 'app/build/outputs/apk/debug/app-debug.apk'
+        apk.write_bytes(b'other apk')
+        with self.assertRaisesRegex(ValueError, 'Live quality'):
+            checkpoint.reuse(path, digest, self.identity, dest, root=self.reports)
+        apk.write_bytes(b'build output')
+        checkpoint.reuse(path, digest, self.identity, dest, root=self.reports, stage='quality')
+        log = 'quality-reports.log'
+        check = dict(name='quality-reports', result='passed', durationSeconds=1, log=log)
+        (self.reports / log).write_bytes(b'validated')
+        dependency = {'quality': digest}
+        reports = checkpoint.record(self.root / 'reports', self.identity, 'quality-reports',
+                                    check, self.reports, [log], dependency)
+        args = (Path(reports['checkpoint']), reports['checkpointSha256'], self.identity, dest)
+        with self.assertRaisesRegex(ValueError, 'dependency'):
+            checkpoint.reuse(*args, {'quality': 'f'*64}, root=self.reports)
+        (dest / 'quality.log').write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError, 'Stale'):
+            checkpoint.reuse(*args, dependency, root=self.reports)
+        (dest / 'quality.log').write_bytes(b'build output')
+        self.assertIn('reuse', checkpoint.reuse(*args, dependency, root=self.reports))
+        path.write_text('{')
+        with self.assertRaises(ValueError):
+            checkpoint.reuse(path, checkpoint.digest(path), self.identity, self.root / 'other', root=self.reports)
+        path.unlink()
+        with self.assertRaisesRegex(ValueError, 'manifest'):
+            checkpoint.reuse(path, digest, self.identity, self.root / 'other', root=self.reports)
+
+    def test_partial_quality_export_can_be_replaced_by_a_fresh_stage(self):
+        old = self.quality_fixture()
+        dest = self.root / 'resumed'
+        copy = shutil.copyfileobj
+        def fail_on_live_copy(src, dst, *args, **kwargs):
+            copy(src, dst, *args, **kwargs)
+            if Path(dst.name).is_relative_to(dest / 'app/build/test-results'):
+                raise OSError('Interrupted after exporting report')
+        with patch.object(shutil, 'copyfileobj', fail_on_live_copy), self.assertRaises(OSError):
+            checkpoint.reuse(Path(old['checkpoint']), old['checkpointSha256'], self.identity, dest, root=self.reports)
+        self.assertFalse((dest / 'app/build/test-results').exists())
+        self.assertFalse((dest / 'checkpoints/quality').exists())
+        self.assertTrue(Path(old['checkpoint']).is_file())
+
+    def test_renamed_stage_and_linked_snapshot_root_rejected(self):
+        old = self.record()
+        path = Path(old['checkpoint'])
+        with self.assertRaisesRegex(ValueError, 'Foreign'):
+            checkpoint.reuse(path, old['checkpointSha256'], self.identity, self.root / 'resumed', stage='pester')
+        alias = self.root / 'alias'
+        if os.name == 'nt':
+            subprocess.run(['pwsh', '-NoProfile', '-Command',
+                            'New-Item -ItemType Junction -Path $env:LINK_PATH -Target $env:LINK_TARGET | Out-Null'],
+                           env=dict(os.environ, LINK_PATH=str(alias), LINK_TARGET=str(self.store)), check=True)
+        else:
+            alias.symlink_to(self.store, target_is_directory=True)
+        try:
+            with self.assertRaisesRegex(ValueError, 'link'):
+                checkpoint.reuse(alias / path.name, old['checkpointSha256'], self.identity, self.root / 'resumed')
+        finally:
+            alias.rmdir() if os.name == 'nt' else alias.unlink()
+
     def test_final_validation_rejects_failed_dependency_snapshot(self):
         (self.reports / 'quality.log').write_bytes(b'failed quality')
         failed = dict(name='quality', result='failed', durationSeconds=1, log='quality.log')
@@ -131,7 +300,10 @@ class CheckpointTests(unittest.TestCase):
         dependencies = {'quality': dependency['checkpointSha256']}
         manifest = checkpoint.record(self.store, self.identity, 'quality-reports', check, self.reports, ['python.log'], dependencies)
         destination = self.root / 'resumed'
-        reused = checkpoint.reuse(Path(manifest['checkpoint']), manifest['checkpointSha256'], self.identity, destination, dependencies)
+        claim = dict(checkpoint='checkpoints/quality-reports/checkpoint.json', checkpointSha256=manifest['checkpointSha256'],
+                     origin=str(self.reports.resolve()), originalDurationSeconds=2)
+        reused = dict(check, reuse=claim)
+        shutil.copytree(self.store, destination / 'checkpoints/quality-reports')
         shutil.copytree(self.root / 'quality', destination / 'checkpoints/quality')
         shutil.copy2(self.reports / 'quality.log', destination)
         checkpoint.write(destination / 'fingerprint.json', self.identity)
@@ -155,17 +327,21 @@ class CheckpointTests(unittest.TestCase):
         self.assertFalse((destination / 'checkpoints').exists())
 
     def test_reused_result_validates_inside_legacy_evidence_schema(self):
-        (self.reports / 'whitespace.log').write_bytes(b'passed')
-        self.check = dict(name='whitespace', result='passed', durationSeconds=12.25, log='whitespace.log')
-        selected = dict(mode='none', android='', jvm='', github_scripts='false', release_scripts='false', ci_scripts='false', windows_release_tools='false')
+        selected = dict(mode='none', android='', jvm='', github_scripts='true', release_scripts='false',
+                        ci_scripts='false', windows_release_tools='false')
         self.identity['selection'] = selected
-        manifest = checkpoint.record(self.store, self.identity, 'whitespace', self.check, self.reports, ['whitespace.log'])
+        (self.reports / 'python.log').write_bytes(b'Ran 1 test in 0.1s\n\nOK\n')
+        manifest = self.record()
         destination = self.root / 'resumed'
         check = checkpoint.reuse(Path(manifest['checkpoint']), manifest['checkpointSha256'], self.identity, destination)
         checkpoint.write(destination / 'fingerprint.json', self.identity)
+        (destination / 'whitespace.log').write_bytes(b'passed')
+        (destination / 'pester.log').write_bytes(b'Tests Passed: 1, Failed: 0, Skipped: 0, Inconclusive: 0, NotRun: 0\n')
+        checks = [dict(name='whitespace', result='passed', log='whitespace.log'), check,
+                  dict(name='pester', result='passed', log='pester.log')]
         files = {p.relative_to(destination).as_posix(): checkpoint.digest(p) for p in destination.rglob('*') if p.is_file()}
         doc = dict(schema=1, head=self.identity['head'], base=self.identity['base'], mode='PR', platform='Windows', selection=selected,
-                   result='passed', checks=[check], files=files)
+                   result='passed', checks=checks, files=files)
         path = destination / 'evidence.json'
         path.write_text(json.dumps(doc))
         with patch.object(gate, 'clean'), patch.object(gate, 'selection', return_value=selected):
@@ -177,7 +353,11 @@ class CheckpointTests(unittest.TestCase):
                 gate.validate(path, self.root, doc['head'], doc['base'])
             checkpoint.write(destination / 'fingerprint.json', self.identity)
             doc['files']['fingerprint.json'] = saved_fingerprint
-            doc['checks'][0]['durationSeconds'] = 0
+            doc.update(schema=2, head='f'*40, promotion=dict(sourceHead=self.identity['head']))
+            checkpoint.validate_reused_checks(path, doc)
+            doc.pop('promotion')
+            doc.update(schema=1, head=self.identity['head'])
+            doc['checks'][1]['durationSeconds'] = 0
             path.write_text(json.dumps(doc))
             with self.assertRaisesRegex(ValueError, 'provenance'):
                 gate.validate(path, self.root, doc['head'], doc['base'])
