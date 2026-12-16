@@ -113,7 +113,7 @@ if ($EvidencePath -and $pr.state -eq 'open' -and !$pr.merged) {
         $project = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
         $baseRef = Invoke-GitHubRest -Client $client -Method Get -Path "git/ref/heads/$($pr.base.ref)"
         $verifiedBase = $baseRef.object.sha
-        $null = Assert-LocalVerificationEvidence -EvidencePath $EvidencePath -Project $project -HeadSha $pr.head.sha -BaseSha $verifiedBase -Python $Python
+        $null = Assert-LocalVerificationEvidence -EvidencePath $EvidencePath -Project $project -HeadSha $pr.head.sha -BaseSha $verifiedBase -PullRequestNumber $PullRequestNumber -Python $Python
         $localVerified = $true
     } catch { $localError = $_.Exception.Message }
 }
@@ -153,7 +153,7 @@ if ($PSCmdlet.ShouldProcess("$Repository PR #$PullRequestNumber", 'Merge via squ
     # Recheck the base immediately before merge. GitHub's merge endpoint only supports expected HEAD.
     $latestBase = Invoke-GitHubRest -Client $client -Method Get -Path "git/ref/heads/$($pr.base.ref)"
     if ($latestBase.object.sha -ne $verifiedBase) { throw 'Base advanced after local verification; update and verify again.' }
-    $null = Assert-LocalVerificationEvidence -EvidencePath $EvidencePath -Project $project -HeadSha $pr.head.sha -BaseSha $verifiedBase -Python $Python
+    $null = Assert-LocalVerificationEvidence -EvidencePath $EvidencePath -Project $project -HeadSha $pr.head.sha -BaseSha $verifiedBase -PullRequestNumber $PullRequestNumber -Python $Python
     if ($KeepOpenIssueNumbers) { Assert-GitHubIssuesRemainOpen -Client $client -PullRequest $pr -IssueNumbers $KeepOpenIssueNumbers }
     $result = Invoke-GitHubRest -Client $client -Method Put -Path "pulls/$PullRequestNumber/merge" -Body @{ merge_method = 'squash'; sha = $pr.head.sha }
     if ($result.merged -ne $true) { throw "GitHub did not confirm the merge of PR #$PullRequestNumber." }

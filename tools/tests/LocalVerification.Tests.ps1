@@ -10,11 +10,31 @@ BeforeAll {
     function Invoke-FakeLocalPython {
         $global:LASTEXITCODE = 0
         if ($args -contains 'plan') {
-            $toolSelection = if ($global:localGateTestTools) { 'true' } else { 'false' }
-            @{mode=$(if($global:localGateTestApp){'full'}else{'none'});jvm='';android='';github_scripts=$toolSelection;release_scripts='false';ci_scripts='false';windows_release_tools='false'} | ConvertTo-Json -Compress
-        } elseif ($args -contains 'validate' -and $global:localGateTestReject) { $global:LASTEXITCODE = 1 }
+            $global:localGatePlan | ConvertTo-Json -Depth 8 -Compress
+        } elseif ($args -contains 'validate') {
+            $global:localGateValidated = $args
+            if ($global:localGateTestReject) { $global:LASTEXITCODE = 1 }
+        } elseif ($args -contains '-c') {
+            '3.12.0'
+        } elseif ($args -notcontains 'source-inventory') {
+            "Checked $args"
+        }
     }
-    function Invoke-FakeLocalToolProcess { $global:LASTEXITCODE = 0; 'Windows tool fixture passed' }
+    function Invoke-FakeLocalToolProcess {
+        $global:LASTEXITCODE = 0
+        "Windows tool fixture passed $args"
+    }
+    function Invoke-EmptyLocalToolProcess { $global:LASTEXITCODE = 0; '  ' }
+    function Invoke-FakeLocalAdb {
+        $global:LASTEXITCODE = 0
+        if ($args -contains 'monkey') { 'Events injected: 1' } else { 'Success' }
+    }
+    function New-FixturePlan($case) {
+        @{
+            schema=1; purpose=$case.mode; stages=$case.stages; requiresFull=$case.requiresFull
+            selection=@{mode=$case.android; android=$(if ($case.android -eq 'selected') { 'ru.itoltec.swypetris.SmokeTest,ru.itoltec.swypetris.GameUiTest' } else { '' })}
+        }
+    }
     function Invoke-FakeCheckpointCommand {
         $global:LASTEXITCODE = 0
         $operation = $args[1]
@@ -46,6 +66,7 @@ BeforeAll {
         $null = New-Item -ItemType Directory -Path (Join-Path $build 'reports') -Force
         Set-Content -LiteralPath (Join-Path $build 'reports/lint-results-debug.xml') '<lint/>'
         $global:LASTEXITCODE = 0
+        'Quality fixture passed'
     }
     function Initialize-QualityCheckpointFixture {
         param([switch]$Mismatch)
@@ -105,20 +126,103 @@ BeforeAll {
     }
 }
 Describe 'Local orchestrator completion transaction' {
+    AfterEach {
+        $fixtureRoot = Join-Path $TestDrive 'repo/tools'
+        Get-Module -All | Where-Object {
+            $_.Path -and (Split-Path -Parent $_.Path) -eq $fixtureRoot
+        } | Remove-Module -Force
+    }
     BeforeEach {
         $global:localGateTestReject = $false
         $global:localGateTestFail = $false
-        $global:localGateTestTools = $false
-        $global:localGateTestApp = $false
+        $global:localGateCases = Get-Content (Join-Path $PSScriptRoot 'fixtures/verification-plans.json') -Raw | ConvertFrom-Json
+        $global:localGatePlan = New-FixturePlan ($global:localGateCases | Where-Object name -eq 'documentation')
+        $global:localGateValidated = $null
         Mock git {
             $global:LASTEXITCODE = 0
             if ($args -contains 'rev-parse') { 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' }
             if ($args -contains 'diff' -and $global:localGateTestFail) { $global:LASTEXITCODE = 1 }
         }
     }
+    It 'previews every route without checks, preflight or evidence writes' {
+        Mock Get-Process { throw 'Preview attempted a tool suite' }
+        foreach ($case in $global:localGateCases) {
+            $global:localGatePlan = New-FixturePlan $case
+            $destination = Join-Path $TestDrive "preview-$($case.name)"
+            $preview = & $runner -Mode $case.mode -BaseSha ('b'*40) -Python Invoke-FakeLocalPython -OutputDirectory $destination -Preview
+            $preview.stages | Should -Be $case.stages
+            $preview.requiresFull | Should -Be $case.requiresFull
+            $preview.selection.mode | Should -Be $case.android
+            Test-Path $destination | Should -BeFalse
+        }
+        Should -Invoke git -ParameterFilter { $args -contains 'diff' } -Times 0 -Exactly
+        $global:localGateValidated | Should -BeNullOrEmpty
+    }
+    It 'rejects shared PR changes before analysis identity, device or tool checks' {
+        foreach ($case in $global:localGateCases | Where-Object { $_.mode -eq 'PR' -and $_.requiresFull }) {
+            $global:localGatePlan = New-FixturePlan $case
+            $destination = Join-Path $TestDrive "blocked-$($case.name)"
+            { & $runner -BaseSha ('b'*40) -Python Invoke-FakeLocalPython -OutputDirectory $destination } | Should -Throw '*-Mode Full*'
+            Test-Path (Join-Path $destination 'candidate.json') | Should -BeFalse
+        }
+        Should -Invoke git -ParameterFilter { $args -contains 'diff' } -Times 0 -Exactly
+    }
+    It 'fails closed on an unknown stage' {
+        $global:localGatePlan.stages += 'new-stage'
+        $destination = Join-Path $TestDrive 'unknown'
+        { & $runner -BaseSha ('b'*40) -Python Invoke-FakeLocalPython -OutputDirectory $destination } | Should -Throw '*stage*'
+        Test-Path (Join-Path $destination 'evidence.json') | Should -BeFalse
+    }
+    It 'records actual ordered execution and PR identity for every executable route' {
+        # Isolate all external programs and modules, including the Gradle wrapper.
+        $fixtureTools = New-Item -ItemType Directory -Path (Join-Path $TestDrive 'repo/tools') -Force
+        $fixtureRunner = Join-Path $fixtureTools 'Invoke-LocalChecks.ps1'
+        Copy-Item $runner $fixtureRunner
+        '@echo Gradle fixture %*' | Set-Content (Join-Path $fixtureTools '../gradlew.bat') -Encoding ascii
+        @'
+function Assert-VerificationAnalysisIdentity { @{branch='fixture'} }
+function Resolve-VerificationEnvironment {
+    param([string]$Project,[bool]$RequiresAndroid)
+    if ($RequiresAndroid) {
+        $xml = New-Item -ItemType Directory -Path (Join-Path $Project 'app/build/outputs/androidTest-results/connected/debug') -Force
+        Set-Content (Join-Path $xml 'TEST-Fixture.xml') '<testsuite/>'
+        foreach ($entry in @('test-results/testDebugUnitTest','reports/jacoco','reports/detekt','outputs/apk')) {
+            $null = New-Item -ItemType Directory -Path (Join-Path $Project "app/build/$entry") -Force
+        }
+        Set-Content (Join-Path $Project 'app/build/reports/lint-results-debug.xml') '<lint/>'
+    }
+    @{androidRequired=$RequiresAndroid;adb='Invoke-FakeLocalAdb'}
+}
+'@ | Set-Content (Join-Path $fixtureTools 'Verification-Preflight.psm1')
+        'function Assert-EmulatorReady { @{model="test"} }' | Set-Content (Join-Path $fixtureTools 'Emulator-Readiness.psm1')
+        @'
+param($Project,$Head,$Branch,$PullRequestNumber,$OutputDirectory,$StartedUtc)
+Set-Content (Join-Path $OutputDirectory 'sonar-receipt.json') "$Head $Branch $PullRequestNumber"
+'@ | Set-Content (Join-Path $fixtureTools 'Save-SonarReceipt.ps1')
+        Mock Get-Process { @{Path='Invoke-FakeLocalToolProcess'} }
+        foreach ($case in $global:localGateCases | Where-Object { $_.mode -eq 'Full' -or !$_.requiresFull }) {
+            $global:localGatePlan = New-FixturePlan $case
+            $pr = if ($case.mode -eq 'Full') { 0 } else { 42 }
+            $destination = Join-Path $TestDrive "execute-$($case.name)"
+            & $fixtureRunner -Mode $case.mode -BaseSha ('b'*40) -Python Invoke-FakeLocalPython -OutputDirectory $destination -PullRequestNumber $pr -Serial 'emulator-5554'
+            $doc = Get-Content (Join-Path $destination 'evidence.json') -Raw | ConvertFrom-Json
+            @($doc.checks.name) | Should -Be $case.stages
+            $global:localGateValidated | Should -Contain '--pr-number'
+            $global:localGateValidated[([array]::IndexOf($global:localGateValidated,'--pr-number') + 1)] | Should -Be "$pr"
+            foreach ($stage in $case.stages) {
+                (Get-Content (Join-Path $destination "$stage.log") -Raw).Trim() | Should -Not -BeNullOrEmpty
+            }
+            if ($case.android -ne 'none') {
+                $doc.files.'sonar-receipt.json' | Should -Match '^[a-f0-9]{64}$'
+                $androidLog = Get-Content (Join-Path $destination 'android.log') -Raw
+                if ($case.android -eq 'selected') {
+                    $androidLog | Should -Match "-Suite FocusedAndroid -TestClass @\('ru.itoltec.swypetris.SmokeTest','ru.itoltec.swypetris.GameUiTest'\)"
+                } else { $androidLog | Should -Match '-Suite Android' }
+            }
+        }
+    }
     It 'rejects missing PR identity before tool suites or Gradle' {
-        $global:localGateTestApp = $true
-        $global:localGateTestTools = $true
+        $global:localGatePlan = New-FixturePlan ($global:localGateCases | Where-Object name -eq 'selected')
         Mock Get-Process { throw 'Tool suite ran before preflight' }
         { & $runner -BaseSha ('b'*40) -Python Invoke-FakeLocalPython -OutputDirectory (Join-Path $TestDrive 'early-pr') } | Should -Throw '*PullRequestNumber*'
         Should -Invoke Get-Process -Times 0 -Exactly
@@ -139,7 +243,7 @@ Describe 'Local orchestrator completion transaction' {
         (Get-Content (Join-Path $destination 'candidate.json') -Raw | ConvertFrom-Json).result | Should -Be 'failed'
     }
     It 'completes Windows tool checks without a Linux environment or report' {
-        $global:localGateTestTools = $true
+        $global:localGatePlan = New-FixturePlan ($global:localGateCases | Where-Object name -eq 'tool')
         Mock Get-Process { @{Path='Invoke-FakeLocalToolProcess'} }
         $destination = Join-Path $TestDrive 'windows-tools'
         & $runner -BaseSha ('b'*40) -Python Invoke-FakeLocalPython -OutputDirectory $destination
@@ -148,6 +252,16 @@ Describe 'Local orchestrator completion transaction' {
         $doc.result | Should -Be 'passed'
         @($doc.checks.name | Sort-Object) | Should -Be @('pester','python','whitespace')
         Test-Path (Join-Path $destination 'linux') | Should -BeFalse
+    }
+    It 'rejects a silent successful command before validating evidence' {
+        $global:localGatePlan = New-FixturePlan ($global:localGateCases | Where-Object name -eq 'tool')
+        Mock Get-Process { @{Path='Invoke-EmptyLocalToolProcess'} }
+        $destination = Join-Path $TestDrive 'silent-pester'
+        { & $runner -BaseSha ('b'*40) -Python Invoke-FakeLocalPython -OutputDirectory $destination } | Should -Throw '*pester failed*'
+        $doc = Get-Content (Join-Path $destination 'candidate.json') -Raw | ConvertFrom-Json
+        $doc.checks[-1].result | Should -Be 'failed'
+        $global:localGateValidated | Should -BeNullOrEmpty
+        Test-Path (Join-Path $destination 'evidence.json') | Should -BeFalse
     }
     It 'does not publish passing evidence after a final validation failure' {
         $global:localGateTestReject = $true

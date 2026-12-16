@@ -15,6 +15,9 @@ function Invoke-GitHubRest {
 Export-ModuleMember -Function New-GitHubClient,Invoke-GitHubRest
 '@ | Set-Content "$fixture/tools/GitHub-Api.psm1"
         'function Assert-LocalReleaseMain { param($Client,$Project,$Head) }' | Set-Content "$fixture/tools/release/Local-Release.ps1"
+        'param($Project,$Head,$Branch,$PullRequestNumber,$OutputDirectory,$StartedUtc)
+        if ($Branch -cne "main" -or $PullRequestNumber -ne 0 -or $Head -cne ("a"*40)) { throw "Wrong main identity" }
+        Set-Content (Join-Path $Project "receipt-called.txt") invoked' | Set-Content "$fixture/tools/Save-SonarReceipt.ps1"
         $python = Join-Path $fixture 'python-fixture.ps1'
         'if ($args[1] -eq ''promote'') { Set-Content (Join-Path $PSScriptRoot ''promote-called.txt'') invoked }; $global:LASTEXITCODE=0' | Set-Content $python
         Set-Content $bound '<report name="verified-pr"><package name="fixture"/></report>'
@@ -46,6 +49,7 @@ Export-ModuleMember -Function New-GitHubClient,Invoke-GitHubRest
         & $invoke | Out-Null
         Get-FileHash $live -Algorithm SHA256 | Select-Object -ExpandProperty Hash | Should -Be $hash.ToUpperInvariant()
         (Get-Content "$fixture/scanner-called.txt").Trim() | Should -Be invoked
+        Get-Content "$fixture/receipt-called.txt" | Should -Be invoked
         $old = @(Get-ChildItem "$fixture/app/build/verification" -Recurse -Filter 'previous-jacoco.xml')
         $old.Count | Should -Be 1
         Get-Content $old[0].FullName | Should -Be '<report name="stale-release"/>'

@@ -155,10 +155,11 @@ class CheckpointTests(unittest.TestCase):
         self.assertFalse((destination / 'checkpoints').exists())
 
     def test_reused_result_validates_inside_legacy_evidence_schema(self):
-        self.check = dict(name='whitespace', result='passed', durationSeconds=12.25, log='python.log')
+        (self.reports / 'whitespace.log').write_bytes(b'passed')
+        self.check = dict(name='whitespace', result='passed', durationSeconds=12.25, log='whitespace.log')
         selected = dict(mode='none', android='', jvm='', github_scripts='false', release_scripts='false', ci_scripts='false', windows_release_tools='false')
         self.identity['selection'] = selected
-        manifest = checkpoint.record(self.store, self.identity, 'whitespace', self.check, self.reports, ['python.log'])
+        manifest = checkpoint.record(self.store, self.identity, 'whitespace', self.check, self.reports, ['whitespace.log'])
         destination = self.root / 'resumed'
         check = checkpoint.reuse(Path(manifest['checkpoint']), manifest['checkpointSha256'], self.identity, destination)
         checkpoint.write(destination / 'fingerprint.json', self.identity)
@@ -204,10 +205,10 @@ if os.name == 'nt':
                     "from pathlib import Path\np = Path('app/build/python-invocations')\n"
                     "p.parent.mkdir(parents=True, exist_ok=True)\n"
                     "p.write_text(p.read_text() + 'run\\n' if p.exists() else 'run\\n')\n"
-                    "print('controlled Python command passed')\n")
+                    "print('Ran 1 test in 0.1s\\n\\nOK')\n")
                 (tools / 'Invoke-LocalToolTests.ps1').write_text(
                     "if (Test-Path (Join-Path $PSScriptRoot '../app/build/fail-pester')) { exit 1 }\n"
-                    "Write-Output 'controlled PowerShell command passed'\nexit 0\n")
+                    "Write-Output 'Tests Passed: 1, Failed: 0, Skipped: 0, Inconclusive: 0, NotRun: 0'\nexit 0\n")
                 (root / '.gitignore').write_text('app/build/\n__pycache__/\n')
                 def git(*args):
                     return subprocess.check_output(['git', '-C', str(root), *args], text=True, stderr=subprocess.PIPE).strip()
