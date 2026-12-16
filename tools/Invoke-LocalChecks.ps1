@@ -223,7 +223,15 @@ try {
         'whitespace' { Invoke-Check $_ 'git' @('diff','--check',"$BaseSha..$headSha") }
         'source-inventory' { Invoke-Check $_ $Python @($helper,'source-inventory','--root',$project,'--head',$headSha,'--base',$BaseSha,'--mode',$Mode) }
         'python' { Invoke-Check $_ $Python @('tools/ci/run_local_tool_tests.py') }
-        'pester' { Invoke-Check $_ (Get-Process -Id $PID).Path @('-NoProfile','-File',(Join-Path $PSScriptRoot 'Invoke-LocalToolTests.ps1')) }
+        'pester' {
+            # Contribution fixtures validate original reports with the same checked
+            # interpreter, even when python on PATH resolves to a Store alias.
+            $previousTestPython = $env:SWYPETRIS_TEST_PYTHON
+            try {
+                $env:SWYPETRIS_TEST_PYTHON = $Python
+                Invoke-Check $_ (Get-Process -Id $PID).Path @('-NoProfile','-File',(Join-Path $PSScriptRoot 'Invoke-LocalToolTests.ps1'))
+            } finally { $env:SWYPETRIS_TEST_PYTHON = $previousTestPython }
+        }
         'quality' { Invoke-Check $_ $gradle (@(':app:assembleDebug',':app:assembleDebugAndroidTest',':app:lintDebug',':app:detekt',':app:test',':app:jacocoDebugUnitTestReport') + $common) }
         'quality-reports' { Invoke-Check $_ $Python @('tools/ci/verify_quality_results.py') }
         'sonar' {

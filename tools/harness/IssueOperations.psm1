@@ -3,6 +3,35 @@ Import-Module (Join-Path $PSScriptRoot '../GitHub-Api.psm1')
 Import-Module (Join-Path $PSScriptRoot 'IssueGraph.psm1')
 Import-Module (Join-Path $PSScriptRoot 'IssueLinks.psm1')
 
+function Get-CustomBranchBaseIdentity {
+    param([hashtable]$Intent, $Issue, $ParentIssue)
+    if (!$Intent.BranchBase) {
+        if ($Intent.ExpectedBaseSha) { throw '-ExpectedBaseSha requires -BranchBase.' }
+        return $null
+    }
+    $branch = [string]$Intent.BranchBase
+    $match = [regex]::Match($branch, '^codex/epic-([1-9]\d*)-integration\z')
+    $parentNumber = 0
+    if (!$Intent.CreateLinkedBranch -or !$Intent.ExpectedBaseSha -or !$match.Success -or
+        ![int]::TryParse($match.Groups[1].Value, [ref]$parentNumber) -or $parentNumber -gt 1000000 -or
+        $parentNumber -eq 345 -or $Issue.ParentIssue -ne $parentNumber -or
+        [string]$Intent.ExpectedBaseSha -cnotmatch '^[a-f0-9]{40}\z') {
+        throw 'Invalid -BranchBase, native parent, or -ExpectedBaseSha; epic #345 is excluded.'
+    }
+    if ($null -ne $ParentIssue) {
+        if (!$ParentIssue.Complete -or $ParentIssue.Repository -cne 'RoyMatus/Swypetris' -or
+            $ParentIssue.Number -ne $parentNumber -or !$ParentIssue.NodeId) {
+            throw 'Custom branch base parent issue is missing or foreign.'
+        }
+        $linked = @($ParentIssue.BranchRecords | Where-Object { $_.ref.name -ceq $branch })
+        if ($linked.Count -ne 1 -or $linked[0].ref.target.oid -cnotmatch '^[a-f0-9]{40}\z' -or
+            $linked[0].ref.target.oid -cne $Intent.ExpectedBaseSha) {
+            throw 'Native parent linked branch is missing, ambiguous, or stale from -ExpectedBaseSha.'
+        }
+    }
+    [pscustomobject]@{ Branch=$branch; ParentIssueNumber=$parentNumber; ExpectedSha=[string]$Intent.ExpectedBaseSha }
+}
+
 function Read-IssueOperationInput($Client, [int]$Number, [hashtable]$Intent) {
     # Property extraction in the read-only graph uses ForEach-Object, which honors WhatIf.
     $WhatIfPreference = $false
@@ -13,6 +42,17 @@ function Read-IssueOperationInput($Client, [int]$Number, [hashtable]$Intent) {
     if (!$row.Complete -or $graph.Relations.Findings.Count) { throw 'Incomplete or inconsistent issue facts.' }
 
     $inputData = @{Issue=$row; Links=@($row)}
+    $branchBase = $null
+    if ($Intent.BranchBase) {
+        $branchBase = Get-CustomBranchBaseIdentity -Intent $Intent -Issue $row
+        $parentGraph = Get-IssueGraph -Client $Client -IssueNumbers $branchBase.ParentIssueNumber -SkipProject
+        $parentIssue = $parentGraph.Issues[0]
+        if ($parentGraph.Issues.Count -ne 1 -or !$parentIssue.Complete -or $parentIssue.ReadError) {
+            throw 'Custom branch base parent issue could not be verified.'
+        }
+        $branchBase = Get-CustomBranchBaseIdentity -Intent $Intent -Issue $row -ParentIssue $parentIssue
+        $inputData.ParentIssue = $parentIssue
+    }
     if ($Intent.ParentIssueNumber -or $Intent.BlockedByIssueNumbers -or $Intent.BlocksIssueNumbers) {
         # Expand only for relationship validation. The write scope never expands.
         $ids = @($Number) + @($Intent.ParentIssueNumber) + @($Intent.BlockedByIssueNumbers) + @($Intent.BlocksIssueNumbers)
@@ -31,11 +71,23 @@ function Read-IssueOperationInput($Client, [int]$Number, [hashtable]$Intent) {
     if ($Intent.MilestoneTitle -or $Intent.MilestoneNumber) {
         $inputData.Milestones = @(Invoke-GitHubRestPaged $Client 'milestones?state=all')
     }
-    if ($Intent.CreateLinkedBranch -and $Intent.CreateLinkedBranch -cnotin $row.LinkedBranches) {
-        $inputData.Base = (Invoke-GitHubRest $Client Get 'git/ref/heads/main').object.sha
-        $query = 'query($ref:String!) { repository(owner:"RoyMatus", name:"Swypetris") { nameWithOwner ref(qualifiedName:$ref) { id } } }'
-        $repo = (Invoke-GitHubGraphQL $Client $query @{ref="refs/heads/$($Intent.CreateLinkedBranch)"}).repository
-        if ($repo.nameWithOwner -cne $Client.Repository -or $repo.ref) { throw 'Unlinked branch collision or foreign repository.' }
+    if ($Intent.CreateLinkedBranch) {
+        $baseBranch = if ($branchBase) { $branchBase.Branch } else { 'main' }
+        $baseResponse = Invoke-GitHubRest $Client Get "git/ref/heads/$baseBranch"
+        if ($branchBase) {
+            if ($baseResponse.ref -cne "refs/heads/$baseBranch" -or $baseResponse.object.sha -cnotmatch '^[a-f0-9]{40}\z') {
+                throw 'Custom branch base ref is missing or has an invalid identity.'
+            }
+            if ($baseResponse.object.sha -cne $branchBase.ExpectedSha) {
+                throw 'Custom branch base SHA is stale or moved from -ExpectedBaseSha.'
+            }
+        }
+        $inputData.Base = $baseResponse.object.sha
+        if ($Intent.CreateLinkedBranch -cnotin $row.LinkedBranches) {
+            $query = 'query($ref:String!) { repository(owner:"RoyMatus", name:"Swypetris") { nameWithOwner ref(qualifiedName:$ref) { id } } }'
+            $repo = (Invoke-GitHubGraphQL $Client $query @{ref="refs/heads/$($Intent.CreateLinkedBranch)"}).repository
+            if ($repo.nameWithOwner -cne $Client.Repository -or $repo.ref) { throw 'Unlinked branch collision or foreign repository.' }
+        }
     }
     $inputData
 }
@@ -99,6 +151,10 @@ function Get-IssueOperationPlan {
     if (!$row.Complete -or $row.Repository -cne 'RoyMatus/Swypetris' -or !$row.NodeId -or $row.Number -ne $Number) {
         throw 'Missing or foreign issue.'
     }
+    $parentFacts = if ($Facts.ContainsKey('ParentIssue')) { $Facts.ParentIssue } else { $null }
+    if ($Intent.BranchBase -and $null -eq $parentFacts) { throw 'Custom branch base parent link was not loaded.' }
+    $branchBase = Get-CustomBranchBaseIdentity -Intent $Intent -Issue $row -ParentIssue $parentFacts
+    if ($branchBase -and $Facts.Base -cne $branchBase.ExpectedSha) { throw 'Custom branch base SHA is stale or moved.' }
     if ($row.StateReason -eq 'not_planned') { throw 'Preserve cancellation.' }
     if ($row.ProjectStatus -eq 'On Hold' -and ($Intent.State -or $Intent.CreateLinkedBranch)) { throw 'Preserve explicit On Hold.' }
     if ($row.Children.Count -and ($Intent.State -eq 'closed' -or $Intent.Status -eq 'Done')) {
@@ -153,7 +209,7 @@ function Get-IssueOperationPlan {
         if ($Intent.CreateLinkedBranch) {
             if ($row.State -ne 'open') { throw 'Cannot start a closed issue.' }
             if ($Intent.CreateLinkedBranch -cnotin $row.LinkedBranches) {
-                if ($Facts.Base -cnotmatch '^[a-f0-9]{40}\z') { throw 'Missing main SHA.' }
+                if ($Facts.Base -cnotmatch '^[a-f0-9]{40}\z') { throw 'Missing branch base SHA.' }
                 New-IssueStep Branch $Intent.CreateLinkedBranch @{issue=$row.NodeId;name=$Intent.CreateLinkedBranch;oid=$Facts.Base}
             }
         }

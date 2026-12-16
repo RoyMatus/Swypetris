@@ -24,6 +24,8 @@ param(
     [int[]]$BlockedByIssueNumbers,
     [int[]]$BlocksIssueNumbers,
     [string]$CreateLinkedBranch,
+    [string]$BranchBase,
+    [ValidatePattern('^[a-f0-9]{40}\z')][string]$ExpectedBaseSha,
     [ValidateSet('open', 'closed')][string]$State,
     [string]$Comment,
     [string]$PullRequestUrl,
@@ -39,13 +41,17 @@ if (($IncludeContent -or $ListOptions) -and -not $Inspect) {
 if ($Repository -cne 'RoyMatus/Swypetris' -or $ProjectNumber -ne 7) { throw 'Unexpected Swypetris repository or project.' }
 $intent = @{}
 foreach ($key in 'Status','WorkType','Priority','AddLabels','AddAssignees','MilestoneNumber','MilestoneTitle',
-    'ParentIssueNumber','BlockedByIssueNumbers','BlocksIssueNumbers','CreateLinkedBranch','State','Comment','PullRequestUrl') {
+    'ParentIssueNumber','BlockedByIssueNumbers','BlocksIssueNumbers','CreateLinkedBranch','BranchBase','ExpectedBaseSha',
+    'State','Comment','PullRequestUrl') {
     if (!$PSBoundParameters.ContainsKey($key)) { continue }
     if ($Inspect) { throw "-Inspect cannot be combined with -$key." }
     $value = $PSBoundParameters[$key]
     if (!$value -or @($value | Where-Object { [string]::IsNullOrWhiteSpace($_) }).Count) { throw "Empty -$key." }
     $intent[$key] = $value
 }
+if ($BranchBase -and !$CreateLinkedBranch) { throw '-BranchBase requires -CreateLinkedBranch.' }
+if ($ExpectedBaseSha -and !$BranchBase) { throw '-ExpectedBaseSha requires -BranchBase.' }
+if ($BranchBase -and !$ExpectedBaseSha) { throw 'Custom -BranchBase requires -ExpectedBaseSha.' }
 if ($MilestoneTitle -and $MilestoneNumber) { throw 'Select a milestone by title or number.' }
 if ($PullRequestUrl -and $PullRequestUrl -cnotmatch '^https://github\.com/RoyMatus/Swypetris/pull/[1-9]\d*\z') {
     throw 'Invalid Swypetris PullRequestUrl.'

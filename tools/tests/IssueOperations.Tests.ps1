@@ -17,9 +17,14 @@ function Invoke-GitHubRestPaged($Client,$Path) {
 function Invoke-GitHubRest($Client,$Method,$Path,$Body) {
     $f=$global:issueWriteFixture
     if ($Method -eq 'Get') {
+        if ($Path -like 'git/ref/heads/*') { $f.baseReads++ }
         switch ($Path) {
             'issues/41' { return @{id=91;number=41;node_id='I41';html_url='https://github.com/RoyMatus/Swypetris/issues/41'} }
             'git/ref/heads/main' { return @{object=@{sha=$f.base}} }
+            { $_ -match '^git/ref/heads/codex/epic-[1-9]\d*-integration$' } {
+                if ($f.missingCustomBase) { throw 'Fixture base ref missing' }
+                return @{ref=($_ -replace '^git/ref/heads/','refs/heads/');object=@{sha=$f.customBase}}
+            }
             default { throw "Unexpected GET $Path" }
         }
     }
@@ -74,11 +79,15 @@ function Get-IssueGraph($Client,$IssueNumbers,[switch]$IncludeContent,[switch]$S
     $f.reads++
     if ($f.reads -eq 2) {
         if ($f.advance) { $f.base='c'*40 }
+        if ($f.advanceCustom) { $f.customBase='c'*40 }
         if ($f.external) { $f.row.Labels+=@('external') }
         if ($f.move) { $f.row.ProjectItemId='replacement' }
     }
     if (($IssueNumbers -join ',') -eq '40,41') {
         return @{Issues=@($f.other,$f.row);Relations=@{Findings=@();OutsideScope=@()};Complete=$true}
+    }
+    if ($IssueNumbers.Count -eq 1 -and $IssueNumbers[0] -eq 354) {
+        return @{Issues=@($f.parent);Relations=@{Findings=@();OutsideScope=@()};Complete=$true}
     }
     if ($IssueNumbers.Count -ne 1 -or $IssueNumbers[0] -ne 41) { throw 'Wrong scope' }
     @{Issues=@($f.row);Relations=@{Findings=@();OutsideScope=@()};Complete=$true}
@@ -92,12 +101,15 @@ Describe 'Targeted issue updates through the offline API' {
         $pr=@{id='PR42';number=42;url=$url;state='MERGED';merged=$true;mergedAt='2026-01-01'
             baseRefName='main';mergeCommit=@{oid='a'*40};headRefOid='b'*40;repository=@{nameWithOwner='RoyMatus/Swypetris'}}
         $row=@{Repository='RoyMatus/Swypetris';Number=41;NodeId='I41';DatabaseId=91;Complete=$true
+            ParentIssue=$null
             State='open';Children=@();Labels=@('original');Assignees=@();Comments=@();LinkedBranches=@();BranchRecords=@()
             ProjectStatus='In Progress';ProjectPriority='Low';ProjectItemId='card';ProjectArchived=$false
             Project=@{id='PVT_kwHOAPYCks4Bk5rX';number=7};ClosingPullRequests=@($pr)
             Fields=@(@{id='S';name='Status';options=@('In Progress','Testing','Backlog','Done' | ForEach-Object {@{id=$_;name=$_}})}
                      @{id='P';name='Priority';options=@(@{id='High';name='High'})})}
-        $global:issueWriteFixture=$f=@{calls=@();row=$row;reads=0;base='a'*40}
+        $parent=@{Repository='RoyMatus/Swypetris';Number=354;NodeId='I354';Complete=$true;ReadError=$null
+            BranchRecords=@(@{ref=@{name='codex/epic-354-integration';target=@{oid='a'*40}}})}
+        $global:issueWriteFixture=$f=@{calls=@();row=$row;parent=$parent;reads=0;baseReads=0;base='a'*40;customBase='a'*40}
     }
     It 'G1 validates malformed completion URLs before any PATCH' {
         { & $update -IssueNumber 41 -State closed -PullRequestUrl bad } | Should -Throw
@@ -184,6 +196,47 @@ Describe 'Targeted issue updates through the offline API' {
         $f.after=1
         1..2 | ForEach-Object { & $update -IssueNumber 41 -CreateLinkedBranch codex/fixture }
         $f.calls | Should -Be @('Branch')
+    }
+    It 'creates a reserved epic integration child from its expected native parent base and replays idempotently' {
+        $row.ParentIssue=354
+        $f.parent.BranchRecords=@(@{ref=@{name='codex/epic-354-integration';target=@{oid='a'*40}}})
+        $request=@{IssueNumber=41;CreateLinkedBranch='codex/issue-41-work'
+            BranchBase='codex/epic-354-integration';ExpectedBaseSha=('a'*40)}
+        1..2 | ForEach-Object { & $update @request }
+        $f.calls | Should -Be @('Branch')
+        $row.BranchRecords[0].ref.target.oid | Should -Be ('a'*40)
+    }
+    It 'rejects custom branch base arguments outside branch creation and on Inspect' {
+        { & $update -IssueNumber 41 -BranchBase 'codex/epic-354-integration' -ExpectedBaseSha ('a'*40) } | Should -Throw '*CreateLinkedBranch*'
+        { & $update -IssueNumber 41 -CreateLinkedBranch codex/child -BranchBase 'codex/epic-354-integration' } | Should -Throw '*ExpectedBaseSha*'
+        { & $update -IssueNumber 41 -CreateLinkedBranch codex/child -ExpectedBaseSha ('a'*40) } | Should -Throw '*BranchBase*'
+        { & $update -IssueNumber 41 -Inspect -CreateLinkedBranch codex/child -BranchBase 'codex/epic-354-integration' -ExpectedBaseSha ('a'*40) } | Should -Throw '*Inspect*'
+        $f.calls.Count | Should -Be 0
+    }
+    It 'restricts the custom ref and its native parent, excluding epic 345' {
+        $row.ParentIssue=354
+        { & $update -IssueNumber 41 -CreateLinkedBranch codex/child -BranchBase 'codex/main' -ExpectedBaseSha ('a'*40) } | Should -Throw '*BranchBase*'
+        { & $update -IssueNumber 41 -CreateLinkedBranch codex/child -BranchBase 'codex/epic-345-integration' -ExpectedBaseSha ('a'*40) } | Should -Throw '*345*'
+        $f.parent.BranchRecords=@()
+        { & $update -IssueNumber 41 -CreateLinkedBranch codex/child -BranchBase 'codex/epic-354-integration' -ExpectedBaseSha ('a'*40) } | Should -Throw '*native parent linked branch*'
+        $f.reads=0
+        $row.ParentIssue=$null
+        { & $update -IssueNumber 41 -CreateLinkedBranch codex/child -BranchBase 'codex/epic-354-integration' -ExpectedBaseSha ('a'*40) } | Should -Throw '*parent*'
+        $f.baseReads | Should -Be 0
+        $f.calls.Count | Should -Be 0
+    }
+    It 'fails before mutation on stale, moved, or missing custom base refs' {
+        $row.ParentIssue=354
+        $f.parent.BranchRecords=@(@{ref=@{name='codex/epic-354-integration';target=@{oid='b'*40}}})
+        { & $update -IssueNumber 41 -CreateLinkedBranch codex/child -BranchBase 'codex/epic-354-integration' -ExpectedBaseSha ('b'*40) } | Should -Throw '*stale*'
+        $f.calls.Count | Should -Be 0
+        $f.parent.BranchRecords=@(@{ref=@{name='codex/epic-354-integration';target=@{oid='a'*40}}})
+        $f.reads=0; $f.advanceCustom=$true
+        { & $update -IssueNumber 41 -CreateLinkedBranch codex/child -BranchBase 'codex/epic-354-integration' -ExpectedBaseSha ('a'*40) } | Should -Throw '*stale or moved*'
+        $f.calls.Count | Should -Be 0
+        $f.advanceCustom=$false; $f.reads=0; $f.missingCustomBase=$true
+        { & $update -IssueNumber 41 -CreateLinkedBranch codex/child -BranchBase 'codex/epic-354-integration' -ExpectedBaseSha ('a'*40) } | Should -Throw '*missing*'
+        $f.calls.Count | Should -Be 0
     }
     It 'recovers from a lost acknowledgement at step <_> without a duplicate' -ForEach (1..7) {
         $f.after=$_
