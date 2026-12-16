@@ -101,7 +101,11 @@ function Assert-EpicContributions($Project,$Base,$Head,$Contributions,$Python) {
 }
 '@ | Set-Content "$tools/harness/EpicContributions.psm1"
 }
-AfterAll { Remove-Variable integrationFixture -Scope Global -ErrorAction SilentlyContinue }
+AfterAll {
+    $prefix = [IO.Path]::GetFullPath($fixture) + [IO.Path]::DirectorySeparatorChar
+    Get-Module -All | Where-Object { $_.Path -and $_.Path.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase) } | Remove-Module -Force
+    Remove-Variable integrationFixture -Scope Global -ErrorAction SilentlyContinue
+}
 Describe 'Combined delivery via the actual merger with offline transports' {
     BeforeEach {
         $head='c'*40; $base='a'*40

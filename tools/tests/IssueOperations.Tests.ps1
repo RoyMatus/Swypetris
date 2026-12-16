@@ -95,7 +95,11 @@ function Get-IssueGraph($Client,$IssueNumbers,[switch]$IncludeContent,[switch]$S
 '@ | Set-Content "$harness/IssueGraph.psm1"
     $url='https://github.com/RoyMatus/Swypetris/pull/42'
 }
-AfterAll { Remove-Variable issueWriteFixture -Scope Global -ErrorAction SilentlyContinue }
+AfterAll {
+    $prefix = [IO.Path]::GetFullPath($fixture) + [IO.Path]::DirectorySeparatorChar
+    Get-Module -All | Where-Object { $_.Path -and $_.Path.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase) } | Remove-Module -Force
+    Remove-Variable issueWriteFixture -Scope Global -ErrorAction SilentlyContinue
+}
 Describe 'Targeted issue updates through the offline API' {
     BeforeEach {
         $pr=@{id='PR42';number=42;url=$url;state='MERGED';merged=$true;mergedAt='2026-01-01'
