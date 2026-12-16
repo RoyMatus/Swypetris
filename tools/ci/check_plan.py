@@ -13,6 +13,15 @@ LOCAL_VERIFICATION_TOOLS = {
     "tools/Invoke-RemoteChecks.ps1",
 }
 
+# Private task summaries, handoff, advisory guidance and their offline tests.
+# Keep this list exact: delivery orchestration and the gate itself require Full.
+ISOLATED_HARNESS_TOOLS = {
+    "tools/harness/TaskSummary.psm1", "tools/harness/task-summary-v1.schema.json",
+    "tools/harness/HandoffStore.psm1", "tools/Save-TaskHandoff.ps1",
+    "tools/Get-TaskGuidance.ps1", "tools/harness/TaskGuidance.psm1",
+    "tools/harness/task-guidance-v1.schema.json", "tools/ci/test_harness_workflow.py",
+}
+
 # Each entry is deliberately explicit. A new production file gets full regression
 # until its dependencies are reviewed and recorded here.
 SOURCE_GROUPS = {
@@ -209,7 +218,7 @@ def route(path, inventory):
         return "docs", (), ()
     if path.startswith("tools/release/"):
         return "release-tools", (), ()
-    if path in LOCAL_VERIFICATION_TOOLS | GITHUB_TOOLS or path.startswith("tools/tests/"):
+    if path in LOCAL_VERIFICATION_TOOLS | GITHUB_TOOLS | ISOLATED_HARNESS_TOOLS or path.startswith("tools/tests/"):
         return "local-tools", (), ()
     if path.startswith(UNIT) and path.endswith(".kt"):
         cls = path[len(UNIT):-3]
@@ -268,7 +277,7 @@ def build_plan(paths, inventory, purpose="PR"):
         elif reason in {"local-tools", "release-tools"}:
             local = True
             release |= reason == "release-tools"
-            windows |= release or path.startswith("tools/tests/")
+            windows |= release or path.startswith("tools/tests/") or path in ISOLATED_HARNESS_TOOLS
             ci |= path == "tools/Invoke-RemoteChecks.ps1"
         elif reason != "docs":
             device.add(SMOKE)
@@ -276,7 +285,7 @@ def build_plan(paths, inventory, purpose="PR"):
             unit.update(jvm)
         reasons.append(dict(path=path, reason=reason, jvm=sorted(jvm), android=sorted(android)))
     missing = sorted(device.difference(inventory["ordinary"]) | unit.difference(inventory["jvm"]))
-    if device and (missing or inventory["unresolved"]):
+    if device and (missing or inventory["unresolved"] or ISOLATED_HARNESS_TOOLS.intersection(paths)):
         full = True
     mode = "full" if full else "selected" if device else "none"
     stages = stage_ids(mode, local)
