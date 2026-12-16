@@ -16,7 +16,7 @@ class SmokeTest {
     @get:Rule(order = 1) val compose = createAndroidComposeRule<MainActivity>()
 
     @Test fun launchGamePauseAndContinue() {
-        compose.onNodeWithTag("newGame").performClick()
+        compose.clickInitialMenuAction("newGame")
         compose.onNodeWithTag("board").assertIsDisplayed()
         compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
         compose.onNodeWithTag("mainMenu").assertIsDisplayed()

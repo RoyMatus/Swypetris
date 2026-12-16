@@ -16,6 +16,12 @@ BeforeAll {
             if ($global:localGateTestReject) { $global:LASTEXITCODE = 1 }
         } elseif ($args -contains '-c') {
             '3.12.0'
+        } elseif ($args -contains 'fingerprint') {
+            @{schema=1;reusableStages=@('python')} | ConvertTo-Json -Compress
+        } elseif ($args -contains 'record') {
+            @{checkpointSha256=('a' * 64)} | ConvertTo-Json -Compress
+        } elseif ($args -contains 'reuse') {
+            throw 'Unexpected resume attempt'
         } elseif ($args -notcontains 'source-inventory') {
             "Checked $args"
         }
@@ -40,9 +46,24 @@ BeforeAll {
         $operation = $args[1]
         if ($operation -eq 'reuse') {
             $global:localGateReuseCommandCount++
+            $args | Should -Contain '--root'
+            $args | Should -Contain '--stage'
+            $args[([array]::IndexOf($args, '--root') + 1)] | Should -Be $global:localGateProject
+            $stage = $args[([array]::IndexOf($args, '--stage') + 1)]
+            $stage | Should -Be $global:localGateExpectedReusedStage
             $dependencyPath = $args[([array]::IndexOf($args, '--dependencies') + 1)]
-            $global:localGateCheckpointDependencies.Add((Get-Content -LiteralPath $dependencyPath -Raw | ConvertFrom-Json -AsHashtable))
-            @{name=$global:localGateExpectedReusedStage;result='passed';durationSeconds=17;log="$($global:localGateExpectedReusedStage).log";origin='prior'} | ConvertTo-Json -Compress
+            $dependencies = Get-Content -LiteralPath $dependencyPath -Raw | ConvertFrom-Json -AsHashtable
+            $global:localGateCheckpointDependencies.Add($dependencies)
+            if ($stage -eq 'quality-reports' -and $dependencies.quality -ne $global:localGateExpectedQualityDependency) {
+                $global:localGateRejectReason = 'stale dependency'
+            }
+            if ($global:localGateRejectReason) {
+                Write-Error $global:localGateRejectReason -ErrorAction Continue
+                $global:LASTEXITCODE = 1
+                return
+            }
+            @{name=$stage;result='passed';durationSeconds=17;log="$stage.log"
+              reuse=@{origin='prior';originalDurationSeconds=17;validationSeconds=0.25}} | ConvertTo-Json -Compress
         } elseif ($operation -eq 'record') {
             $stage = $args[([array]::IndexOf($args, '--stage') + 1)]
             $store = $args[([array]::IndexOf($args, '--store') + 1)]
@@ -65,11 +86,13 @@ BeforeAll {
         }
         $null = New-Item -ItemType Directory -Path (Join-Path $build 'reports') -Force
         Set-Content -LiteralPath (Join-Path $build 'reports/lint-results-debug.xml') '<lint/>'
-        $global:LASTEXITCODE = 0
-        'Quality fixture passed'
+        $global:LASTEXITCODE = $global:localGateQualityExitCode
+        'Quality fixture output'
     }
     function Initialize-QualityCheckpointFixture {
-        param([switch]$Mismatch)
+        param([switch]$Mismatch,[switch]$Missing,[switch]$Truncated)
+        $global:localGateRejectReason = $null
+        $global:localGateQualityExitCode = 0
         $global:localGateProject = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
         $global:localGateOutput = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
         $global:localGateResume = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
@@ -90,7 +113,14 @@ BeforeAll {
         if ($Mismatch) { $boundReports[$global:localGateReportPaths[0]] = 'a' * 64 }
         $global:localGatePriorCheckpoint = Join-Path $global:localGateResume 'checkpoints/quality/checkpoint.json'
         $null = New-Item -ItemType Directory -Path (Split-Path -Parent $global:localGatePriorCheckpoint) -Force
-        @{files=$boundReports} | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $global:localGatePriorCheckpoint
+        if ($Missing) { $global:localGateRejectReason = 'missing manifest' }
+        elseif ($Truncated) {
+            Set-Content -LiteralPath $global:localGatePriorCheckpoint '{"files":'
+            $global:localGateRejectReason = 'truncated manifest'
+        } else {
+            @{files=$boundReports} | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $global:localGatePriorCheckpoint
+            if ($Mismatch) { $global:localGateRejectReason = 'live APK mismatch' }
+        }
         $global:localGateExpectedQualityDependency = 'd' * 64
         $global:localGateRecordedHash = 'e' * 64
         $global:localGateCheckpointDependencies = [System.Collections.Generic.List[hashtable]]::new()
@@ -115,6 +145,7 @@ BeforeAll {
         $global:OutputDirectory = $global:localGateOutput
         $global:resumeDirectory = $global:localGateResume
         $global:resumeDocument = $global:localGateResumeDocument
+        $global:reusableStages = @('quality','quality-reports')
         $global:checkpointHashes = $global:localGateCheckpointHashes
         $global:checks = $global:localGateChecks
         $global:checkpointEnabled = $true
@@ -270,6 +301,40 @@ Set-Content (Join-Path $OutputDirectory 'sonar-receipt.json') "$Head $Branch $Pu
         Test-Path (Join-Path $destination 'evidence.json') | Should -BeFalse
         (Get-Content (Join-Path $destination 'candidate.json') -Raw | ConvertFrom-Json).result | Should -Be 'failed'
     }
+    It 'runs fresh and keeps a separate diagnostic for a missing or unreadable resume document' {
+        $global:localGatePlan = New-FixturePlan ($global:localGateCases | Where-Object name -eq 'tool')
+        Mock Get-Process { @{Path='Invoke-FakeLocalToolProcess'} }
+        foreach ($kind in @('missing','empty','truncated','invalid-schema','invalid-files')) {
+            $prior = New-Item -ItemType Directory -Path (Join-Path $TestDrive "prior-$kind")
+            $source = Join-Path $prior 'candidate.json'
+            $destination = Join-Path $TestDrive "fresh-$kind"
+            switch ($kind) {
+                'empty' { Set-Content $source '' -NoNewline }
+                'truncated' { Set-Content $source '{"schema":' }
+                'invalid-schema' { Set-Content $source '{"schema":2,"files":{"test":"bad"}}' }
+                'invalid-files' { Set-Content $source '{"schema":1,"files":"not an object"}' }
+            }
+            $before = if (Test-Path $source) { (Get-FileHash $source).Hash }
+            & $runner -BaseSha ('b'*40) -Python Invoke-FakeLocalPython -OutputDirectory $destination -ResumeFrom $source
+            $evidence = Get-Content (Join-Path $destination 'evidence.json') -Raw | ConvertFrom-Json
+            $evidence.checks.name | Should -Be $global:localGatePlan.stages
+            $evidence.files.'resume-rejected.log' | Should -Match '^[a-f0-9]{64}$'
+            $evidence.files.'resume-origin.json' | Should -BeNullOrEmpty
+            $fingerprint = Get-Content (Join-Path $destination 'fingerprint.json') -Raw | ConvertFrom-Json -AsHashtable
+            $fingerprint.Contains('reusableStages') | Should -BeFalse
+            if ($before) { (Get-FileHash $source).Hash | Should -Be $before }
+            else { Test-Path $source | Should -BeFalse }
+        }
+    }
+    It 'rejects an overlapping output directory before writing into the interrupted run' {
+        $prior = New-Item -ItemType Directory -Path (Join-Path $TestDrive 'protected')
+        $source = Join-Path $prior 'candidate.json'
+        Set-Content $source '{"schema":1,"files":{"test":"bound"}}'
+        foreach ($destination in @($prior.FullName,(Join-Path $prior 'child/../nested'))) {
+            { & $runner -BaseSha ('b'*40) -Python Invoke-FakeLocalPython -OutputDirectory $destination -ResumeFrom $source } | Should -Throw '*separate*'
+        }
+        @(Get-ChildItem $prior -Force).Name | Should -Be 'candidate.json'
+    }
     It 'rejects nonempty output instead of reusing stale artifacts' {
         $destination = Join-Path $TestDrive 'stale'
         $null = New-Item $destination -ItemType Directory
@@ -282,7 +347,7 @@ Describe 'Quality checkpoint stage identity' {
     BeforeEach {
         $global:localGateSavedGlobals = @{}
         foreach ($variableName in @('project','OutputDirectory','resumeDirectory','resumeDocument','checkpointHashes',
-            'checks','checkpointEnabled','Python','checkpointHelper','fingerprintPath','started')) {
+            'checks','checkpointEnabled','Python','checkpointHelper','fingerprintPath','started','reusableStages')) {
             $previous = Get-Variable -Name $variableName -Scope Global -ErrorAction SilentlyContinue
             $global:localGateSavedGlobals[$variableName] = @{exists=($null -ne $previous);value=$previous.Value}
         }
@@ -307,6 +372,9 @@ Describe 'Quality checkpoint stage identity' {
         foreach ($reportPath in $global:localGateReportPaths) { $global:localGateCheckpointHashes.ContainsKey($reportPath) | Should -BeFalse -ErrorAction Continue }
         $global:localGateChecks[0].name | Should -Be 'quality' -ErrorAction Continue
         $global:localGateChecks[0].durationSeconds | Should -Be 17 -ErrorAction Continue
+        $global:localGateChecks[0].reuse.origin | Should -Be 'prior'
+        $global:localGateChecks[0].reuse.originalDurationSeconds | Should -Be 17
+        $global:localGateChecks[0].reuse.validationSeconds | Should -Be 0.25
         $global:localGateChecks[0].log | Should -Be 'quality.log' -ErrorAction Continue
         $global:localGateCheckpointDependencies[1].quality | Should -Be $global:localGateExpectedQualityDependency -ErrorAction Continue
         $global:localGateCheckpointHashes['quality-reports'] | Should -Be ('f' * 64) -ErrorAction Continue
@@ -315,11 +383,44 @@ Describe 'Quality checkpoint stage identity' {
         $global:localGateQualityCommandCount | Should -Be 0 -ErrorAction Continue
     }
 
-    It 'reruns quality under its own identity when live report bytes mismatch' {
+    It 'does not try to reuse stages excluded by the current policy' {
+        Initialize-QualityCheckpointFixture
+        $global:reusableStages = @('python')
+        Invoke-Check -Name quality -Command Invoke-FakeQualityCommand -Arguments @()
+        $global:localGateReuseCommandCount | Should -Be 0
+        $global:localGateQualityCommandCount | Should -Be 1
+    }
+    It 'records an absent or empty bound hash and runs fresh' -ForEach @(@{Hash=$null},@{Hash=''}) {
+        Initialize-QualityCheckpointFixture
+        $key = 'checkpoints/quality/checkpoint.json'
+        if ($null -eq $Hash) { $global:resumeDocument.files.Remove($key) }
+        else { $global:resumeDocument.files[$key] = $Hash }
+        Invoke-Check -Name quality -Command Invoke-FakeQualityCommand -Arguments @()
+        $global:localGateQualityCommandCount | Should -Be 1
+        Get-Content (Join-Path $global:localGateOutput 'checkpoint-inputs/quality/reuse-rejected.log') -Raw | Should -Match 'hash'
+    }
+    It 'runs fresh after a <kind> quality manifest without parsing it in PowerShell' -ForEach @(@{kind='missing'},@{kind='truncated'}) {
+        Initialize-QualityCheckpointFixture -Missing:($kind -eq 'missing') -Truncated:($kind -eq 'truncated')
+        Invoke-Check -Name quality -Command Invoke-FakeQualityCommand -Arguments @()
+        $global:localGateQualityCommandCount | Should -Be 1
+        $global:localGateReuseCommandCount | Should -Be 1
+        Get-Content (Join-Path $global:localGateOutput 'checkpoint-inputs/quality/reuse-rejected.log') -Raw | Should -Match "$kind manifest"
+        if ($kind -eq 'missing') { Test-Path $global:localGatePriorCheckpoint | Should -BeFalse }
+        else { (Get-Content $global:localGatePriorCheckpoint -Raw).Trim() | Should -Be '{"files":' }
+    }
+    It 'stops after a rejected checkpoint and failing fresh quality command' {
+        Initialize-QualityCheckpointFixture -Truncated
+        $global:localGateQualityExitCode = 1
+        { Invoke-Check -Name quality -Command Invoke-FakeQualityCommand -Arguments @() } | Should -Throw '*quality failed*'
+        $global:localGateRecordedCheck.result | Should -Be 'failed'
+        $global:localGateQualityCommandCount | Should -Be 1
+    }
+    It 'reruns quality under its own identity when live report bytes mismatch and rejects stale dependents' {
         Initialize-QualityCheckpointFixture -Mismatch
         Invoke-Check -Name quality -Command Invoke-FakeQualityCommand -Arguments @()
 
-        $global:localGateReuseCommandCount | Should -Be 0
+        $global:localGateReuseCommandCount | Should -Be 1
+        Get-Content (Join-Path $global:localGateOutput 'checkpoint-inputs/quality/reuse-rejected.log') -Raw | Should -Match 'live APK mismatch'
         $global:localGateQualityCommandCount | Should -Be 1
         $global:localGateRecordedStage | Should -Be 'quality'
         $global:localGateRecordedStore | Should -Be (Join-Path $global:localGateOutput 'checkpoints/quality')
@@ -330,5 +431,12 @@ Describe 'Quality checkpoint stage identity' {
         foreach ($reportPath in $global:localGateReportPaths) { $global:localGateCheckpointHashes.ContainsKey($reportPath) | Should -BeFalse }
         Test-Path (Join-Path $global:localGateOutput 'app/build/reports/lint-results-debug.xml') | Should -BeTrue
         Test-Path (Join-Path $global:localGateOutput 'app/build/outputs/apk') | Should -BeTrue
+        $global:localGateExpectedReusedStage = 'quality-reports'
+        $global:localGateRejectReason = $null
+        Invoke-Check -Name quality-reports -Command Invoke-FakeQualityCommand -Arguments @()
+        $global:localGateCheckpointDependencies[1].quality | Should -Be $global:localGateRecordedHash
+        $global:localGateRecordedStage | Should -Be 'quality-reports'
+        $global:localGateQualityCommandCount | Should -Be 2
+        Get-Content (Join-Path $global:localGateOutput 'checkpoint-inputs/quality-reports/reuse-rejected.log') -Raw | Should -Match 'stale dependency'
     }
 }

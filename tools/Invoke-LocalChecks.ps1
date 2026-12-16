@@ -15,6 +15,26 @@ if (!$IsWindows) { throw 'Mandatory verification runs on Windows. Unix checks ar
 $project = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 if (!$Preview) {
     if (!$OutputDirectory) { $OutputDirectory = Join-Path $project ('app/build/verification/local-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff')) }
+    if ($ResumeFrom) {
+        # Check before creating even a preflight file. An empty child of the source
+        # run would otherwise change its inventory while it is being validated.
+        $resumePath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ResumeFrom)
+        $resumeDirectory = [IO.Path]::GetDirectoryName($resumePath)
+        $OutputDirectory = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
+        $sourceRoot = $resumeDirectory.TrimEnd('\') + '\'
+        $targetRoot = $OutputDirectory.TrimEnd('\') + '\'
+        if ($sourceRoot.StartsWith($targetRoot, [StringComparison]::OrdinalIgnoreCase) -or
+            $targetRoot.StartsWith($sourceRoot, [StringComparison]::OrdinalIgnoreCase)) {
+            throw 'Resume requires separate, non-nested source and output directories.'
+        }
+        foreach ($root in @($sourceRoot,$targetRoot)) {
+            for ($dir = [IO.DirectoryInfo]::new($root); $dir; $dir = $dir.Parent) {
+                if ($dir.Exists -and ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                    throw 'Resume requires separate source and output directories without directory links.'
+                }
+            }
+        }
+    }
     if ((Test-Path -LiteralPath $OutputDirectory) -and @(Get-ChildItem -LiteralPath $OutputDirectory -Force).Count) { throw 'Output directory must be empty.' }
     $null = New-Item -ItemType Directory -Path $OutputDirectory -Force
     $OutputDirectory = (Resolve-Path -LiteralPath $OutputDirectory).Path
@@ -76,24 +96,23 @@ function Invoke-Check([string]$Name, [string]$Command, [string[]]$Arguments) {
         $null = New-Item -ItemType Directory -Force $inputs
         $dependencies | ConvertTo-Json | Set-Content (Join-Path $inputs 'dependencies.json') -Encoding utf8
         $previousCheckpoint = "checkpoints/$Name/checkpoint.json"
-        $reuseEligible = $resumeDocument -and $Name -in @('python','pester','quality','quality-reports') -and $resumeDocument.files.$previousCheckpoint
-        if ($reuseEligible -and $Name -eq 'quality') {
-            # Sonar and device stages consume the worktree build outputs. A snapshot
-            # alone cannot establish that those live outputs still match the tested APK.
-            $prior = Get-Content (Join-Path $resumeDirectory $previousCheckpoint) -Raw | ConvertFrom-Json -AsHashtable
-            foreach ($reportPath in @($prior.files.Keys | Where-Object { $_ -like 'app/build/*' })) {
-                $live = Join-Path $project $reportPath
-                if (!(Test-Path -LiteralPath $live -PathType Leaf) -or (Get-FileHash -LiteralPath $live -Algorithm SHA256).Hash.ToLowerInvariant() -cne $prior.files[$reportPath]) { $reuseEligible = $false; break }
-            }
-        }
-        if ($reuseEligible) {
-            $reuse = & $Python $checkpointHelper reuse --checkpoint (Join-Path $resumeDirectory $previousCheckpoint) --checkpoint-sha256 $resumeDocument.files.$previousCheckpoint --fingerprint $fingerprintPath --destination $OutputDirectory --dependencies (Join-Path $inputs 'dependencies.json') 2> (Join-Path $inputs 'reuse-rejected.log')
-            if ($LASTEXITCODE -eq 0) {
-                $reused = $reuse | ConvertFrom-Json -AsHashtable
-                $checks.Add($reused)
-                $checkpointHashes[$Name] = $resumeDocument.files.$previousCheckpoint
-                Write-Host "Reused $Name (original duration $($reused.durationSeconds)s)."
-                return
+        if ($resumeDocument -and $Name -cin $reusableStages) {
+            $rejection = Join-Path $inputs 'reuse-rejected.log'
+            $boundHash = $resumeDocument.files[$previousCheckpoint]
+            if ($boundHash -isnot [string] -or $boundHash -cnotmatch '^[a-f0-9]{64}$') {
+                Set-Content -LiteralPath $rejection -Value "Missing or invalid bound checkpoint hash for $Name."
+            } else {
+                $reuse = & $Python $checkpointHelper reuse --root $project --stage $Name --checkpoint (Join-Path $resumeDirectory $previousCheckpoint) --checkpoint-sha256 $boundHash --fingerprint $fingerprintPath --destination $OutputDirectory --dependencies (Join-Path $inputs 'dependencies.json') 2> $rejection
+                if ($LASTEXITCODE -eq 0) {
+                    $reused = $reuse | ConvertFrom-Json -AsHashtable
+                    $checks.Add($reused)
+                    $checkpointHashes[$Name] = $boundHash
+                    Write-Host "Reused $Name (original duration $($reused.durationSeconds)s, validation $($reused.reuse.validationSeconds)s)."
+                    return
+                }
+                if (!(Select-String -LiteralPath $rejection -Pattern '\S' -Quiet)) {
+                    Set-Content -LiteralPath $rejection -Value "Checkpoint validation exited with code $LASTEXITCODE for $Name."
+                }
             }
             Write-Host "Checkpoint $Name is ineligible; running required stage (reason retained)."
         }
@@ -164,13 +183,33 @@ if ($checkpointEnabled) {
     $fingerprintPath = Join-Path $OutputDirectory 'fingerprint.json'
     $fingerprint = & $Python $checkpointHelper fingerprint --root $project --head $headSha --base $BaseSha --mode $Mode --runtime $runtimePath
     if ($LASTEXITCODE -ne 0) { throw 'Cannot fingerprint checkpoint inputs.' }
-    $fingerprint | Set-Content $fingerprintPath -Encoding utf8
+    $identityFields = $fingerprint | ConvertFrom-Json -AsHashtable
+    $reusableStages = $identityFields.reusableStages
+    if ($reusableStages -isnot [array]) { throw 'Checkpoint policy missing from fingerprint response.' }
+    $identityFields.Remove('reusableStages')
+    $identityFields | ConvertTo-Json -Depth 100 | Set-Content $fingerprintPath -Encoding utf8
+    $resumeDocument = $null
     if ($ResumeFrom) {
-        $resumePath = (Resolve-Path -LiteralPath $ResumeFrom).Path
-        $resumeDirectory = Split-Path -Parent $resumePath
-        $resumeDocument = Get-Content $resumePath -Raw | ConvertFrom-Json -AsHashtable
-        if ($resumeDocument.schema -ne 1 -or !$resumeDocument.files) { throw 'Resume requires an original schema-one candidate/evidence with bound checkpoint hashes.' }
-        Copy-Item -LiteralPath $resumePath -Destination (Join-Path $OutputDirectory 'resume-origin.json')
+        try {
+            $source = Get-Item -LiteralPath $resumePath -Force
+            if ($source.PSIsContainer -or ($source.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw 'Expected a regular candidate or evidence file.'
+            }
+            $bytes = [IO.File]::ReadAllBytes($resumePath)
+            $json = [Text.Encoding]::UTF8.GetString($bytes).TrimStart([char]0xfeff)
+            $document = ConvertFrom-Json -InputObject $json -AsHashtable -NoEnumerate
+            if ($document -isnot [System.Collections.IDictionary] -or $document.schema -ne 1 -or
+                $document.files -isnot [System.Collections.IDictionary]) {
+                throw 'Expected a schema-one candidate or evidence document with bound hashes.'
+            }
+            $resumeDocument = $document
+        } catch {
+            Set-Content -LiteralPath (Join-Path $OutputDirectory 'resume-rejected.log') -Value $_.Exception.Message
+            Write-Host 'Resume document rejected. Running all required stages fresh.'
+        }
+        if ($resumeDocument) {
+            [IO.File]::WriteAllBytes((Join-Path $OutputDirectory 'resume-origin.json'), $bytes)
+        }
     }
 }
 Push-Location $project
