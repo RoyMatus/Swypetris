@@ -42,10 +42,14 @@ function Invoke-GitHubRest($Client,$Method,$Path,$Body) {
 function Invoke-GitHubGraphQL($Client,$Query,$Variables) {
     $d=$global:integrationFixture
     $d.routes++
+    if ($Variables.ref) {
+        return @{repository=@{nameWithOwner='RoyMatus/Swypetris';ref=@{name='codex/41-work';target=@{oid='b'*40}}}}
+    }
     $nodes=@(foreach($number in $d.closing) { @{number=$number;repository=@{nameWithOwner='RoyMatus/Swypetris'};parent=@{number=40}} })
     if ($d.routes -gt 1 -and $d.race -eq 'links') { $nodes=@() }
     @{viewer=@{login=$d.viewer};repository=@{nameWithOwner='RoyMatus/Swypetris';pullRequest=@{
         number=91;headRefName=$d.pr.head.ref;headRefOid=$d.pr.head.sha;baseRefName='main';baseRefOid=$d.pr.base.sha
+        headRef=@{name=$d.pr.head.ref;target=@{oid=($d.movedRef ? ('9'*40) : $d.pr.head.sha)}}
         closingIssuesReferences=@{nodes=$nodes;pageInfo=@{hasNextPage=$d.more}}
     }}}
 }
@@ -150,6 +154,17 @@ Describe 'Combined delivery via the actual merger with offline transports' {
         $d.gates | Should -Be @($true,$true)
         $d.contributionChecks | Should -Be 2
         $d.keep | Should -Be 2
+    }
+    It 'checks the live head and native PR link when the linked branch became a PR' {
+        $epic.BranchRecords=@()
+        $epic.PullRequests=@(@{number=91;headRefOid=$head;repository=@{nameWithOwner='RoyMatus/Swypetris'}})
+        $children[0].BranchRecords=@()
+        $children[0].PullRequests=@(@{number=80;headRefOid='b'*40;repository=@{nameWithOwner='RoyMatus/Swypetris'}})
+        $mapping.contributions[0].pullRequestNumber=80
+        $mapping | ConvertTo-Json -Depth 8 | Set-Content $file
+        (& $manage @params -Action Inspect -EpicDeliveryPath $file).ReadyToMerge | Should -BeTrue
+        $d.movedRef=$true
+        (& $manage @params -Action Inspect -EpicDeliveryPath $file).ReadyToMerge | Should -BeFalse
     }
     It 'refuses a concurrent <_> change at the final check' -ForEach @('main','head','links') {
         $d.race=$_

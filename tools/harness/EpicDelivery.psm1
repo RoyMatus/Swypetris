@@ -19,6 +19,24 @@ function Read-EpicPolicy($Project,$Base) {
     $policy
 }
 
+function Test-DeliveryLink($Client,$Issue,$Branch,$Sha,$PrNumber,$HeadRef) {
+    if (!$Branch -or !$Sha) { return $false }
+    $linked = @($Issue.BranchRecords | Where-Object { $_.ref.name -ceq $Branch })
+    if ($linked.Count) { return $linked.Count -eq 1 -and $linked[0].ref.target.oid -ceq $Sha }
+    # GitHub can replace a linked branch with a PR. Require the exact native
+    # PR relationship AND the still-live branch, never just a matching SHA.
+    if (!$PrNumber -or @($Issue.PullRequests | Where-Object {
+        $_.repository.nameWithOwner -ceq $Client.Repository -and $_.number -eq $PrNumber -and $_.headRefOid -ceq $Sha
+    }).Count -ne 1) { return $false }
+    if (!$HeadRef) {
+        $query = 'query($ref:String!) { repository(owner:"RoyMatus", name:"Swypetris") { nameWithOwner ref(qualifiedName:$ref) { name target { oid } } } }'
+        $repo = (Invoke-GitHubGraphQL $Client $query @{ref="refs/heads/$Branch"}).repository
+        if ($repo.nameWithOwner -cne $Client.Repository) { return $false }
+        $HeadRef = $repo.ref
+    }
+    return $HeadRef.name -ceq $Branch -and $HeadRef.target.oid -ceq $Sha
+}
+
 function Get-EpicDeliveryRoute {
     [CmdletBinding()]
     param($Client,$PullRequest,[string]$Base,[string]$Project,[string]$PlanPath,[string]$Python='python')
@@ -33,7 +51,7 @@ query($number:Int!) {
   repository(owner:"RoyMatus", name:"Swypetris") {
     nameWithOwner
     pullRequest(number:$number) {
-      number headRefName headRefOid baseRefName baseRefOid
+      number headRefName headRefOid headRef { name target { oid } } baseRefName baseRefOid
       closingIssuesReferences(first:100) {
         nodes { number repository { nameWithOwner } parent { number } }
         pageInfo { hasNextPage }
@@ -85,7 +103,8 @@ query($number:Int!) {
     if (!$graph.Complete -or $graph.Issues.Count -ne 1+$required.Count -or $epic.Number -ne $policy.epic -or
         $epic.State -ne 'open' -or $epic.ProjectStatus -ne 'Testing' -or $epic.ProjectArchived -or
         ($epic.Children -join ',') -cne ($required -join ',') -or
-        @($epic.BranchRecords | Where-Object { $_.ref.name -ceq $policy.branch -and $_.ref.target.oid -ceq $pr.head.sha }).Count -ne 1) {
+        $current.headRef.name -cne $policy.branch -or $current.headRef.target.oid -cne $pr.head.sha -or
+        !(Test-DeliveryLink $Client $epic $policy.branch $pr.head.sha $pr.number $current.headRef)) {
         throw 'Integration identity or native epic scope changed.'
     }
     for ($i=0; $i -lt $required.Count; $i++) {
@@ -97,7 +116,7 @@ query($number:Int!) {
             $child.ProjectArchived -or !$child.ProjectItemId -or $child.ProjectStatus -ne 'Testing' -or
             $pr.body -notmatch "(?im)^\s*Closes #$number\s*$" -or
             @($child.ClosingPullRequests | Where-Object { $_.number -eq $pr.number -and $_.repository.nameWithOwner -ceq $repo }).Count -ne 1 -or
-            @($child.BranchRecords | Where-Object { $_.ref.name -ceq $part.branch -and $_.ref.target.oid -ceq $part.tested }).Count -ne 1) {
+            !(Test-DeliveryLink $Client $child $part.branch $part.tested $part.pullRequestNumber)) {
             throw "Requeue issue #$number and verify its links, testing status and affected checks."
         }
     }
