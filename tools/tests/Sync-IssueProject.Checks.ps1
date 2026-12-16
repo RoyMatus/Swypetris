@@ -30,7 +30,11 @@ function Invoke-GitHubGraphQL {
     $cursor = $null
     if ($state.Paginated -and !$Variables.after) { $nodes = @(); $hasNext = $true; $cursor = 'page2' }
     if ($state.Paginated -and $Variables.after -ne $null -and $Variables.after -ne 'page2') { throw 'Incorrect cursor.' }
-    @{ user = @{ projectV2 = @{ id = 'project'; title = 'Fixture';
+    foreach ($item in $nodes) {
+        $item.content.__typename='Issue'
+        $item.fieldValues.pageInfo=@{hasNextPage=$false}
+    }
+    @{ user = @{ login='RoyMatus'; projectV2 = @{ id='PVT_kwHOAPYCks4Bk5rX'; number=7; url='https://github.com/users/RoyMatus/projects/7'; title = 'Fixture';
         fields = @{ nodes = @(@{ id = 'status'; name = 'Status'; options = @(@{ id = 'backlog'; name = 'Backlog' }, @{ id = 'done'; name = 'Done' }) }); pageInfo = @{ hasNextPage = $false } };
         views = @{ nodes = @(@{ number = 2; name = 'Open'; filter = 'is:open' }); pageInfo = @{ hasNextPage = $false } };
         items = @{ nodes = $nodes; pageInfo = @{ hasNextPage = $hasNext; endCursor = $cursor } }
