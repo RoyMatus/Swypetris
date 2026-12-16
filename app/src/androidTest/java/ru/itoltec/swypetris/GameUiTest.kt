@@ -48,7 +48,9 @@ class GameUiTest {
     // Menu actions stay hidden from semantics until the intro actually ends.
     private fun clickInitialMenuAction(tag: String) {
         val current = compose.runOnIdle { model() }
-        compose.waitUntil(10000) { !current.launchIntroPending }
+        // Android supplies focus. After the first frame, Compose owns the remaining animation.
+        compose.waitUntil(10000) { current.launchIntroMillis > 0L }
+        compose.mainClock.advanceTimeUntil(LaunchIntroMotion.DURATION) { !current.launchIntroPending }
         compose.onNodeWithTag(tag).assertIsDisplayed().performClick()
     }
 

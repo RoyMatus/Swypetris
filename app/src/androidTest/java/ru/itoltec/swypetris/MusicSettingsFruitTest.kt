@@ -1,9 +1,12 @@
 package ru.itoltec.swypetris
 
 import android.app.Application
+import android.hardware.display.DisplayManager
 import android.media.AudioTrack
 import android.media.AudioManager
+import android.os.PowerManager
 import android.util.Log
+import android.view.Display
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.size
@@ -338,6 +341,9 @@ class MusicSettingsFruitTest {
     @androidx.annotation.RequiresApi(28)
     private fun verifyScreenLock(track: AudioTrack) {
         val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val power = checkNotNull(context.getSystemService(PowerManager::class.java))
+        val displays = checkNotNull(context.getSystemService(DisplayManager::class.java))
         assertTrue(automation.performGlobalAction(
             android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS))
         try {
@@ -350,14 +356,18 @@ class MusicSettingsFruitTest {
         try {
             assertTrue(automation.performGlobalAction(
                 android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN))
-            compose.waitUntil(10000) { track.playState == AudioTrack.PLAYSTATE_PAUSED }
+            // Audio can pause before System UI completes the lock. An early wake can be lost.
+            compose.waitUntil(10000) {
+                !power.isInteractive && displays.getDisplay(Display.DEFAULT_DISPLAY)?.state == Display.STATE_OFF &&
+                    track.playState == AudioTrack.PLAYSTATE_PAUSED
+            }
         } finally {
             for (command in listOf("input keyevent KEYCODE_WAKEUP", "wm dismiss-keyguard")) {
                 android.os.ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand(command))
                     .use { it.readBytes() }
             }
         }
-        compose.waitUntil(10000) { track.playState == AudioTrack.PLAYSTATE_PLAYING }
+        compose.waitUntil(10000) { power.isInteractive && track.playState == AudioTrack.PLAYSTATE_PLAYING }
     }
 
     private fun verifyNativeMusicFocusCallbacks(scenario: ActivityScenario<MainActivity>, music: GameMusic,
