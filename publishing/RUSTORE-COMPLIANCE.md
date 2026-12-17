@@ -1,6 +1,6 @@
 # RuStore compliance memory and request gate
 
-Owner instruction recorded2026-10-26. Source: the complete requirements supplied by the owner and [current official RuStore rules](https://www.rustore.ru/help/developers/publishing-and-verifying-apps/requirement-apps), reviewed2026-10-26. This is a practical summary, not a substitute for the current full rules or legal advice. Recheck affected official provisions when their meaning/version is uncertain and perform the full release review in [RELEASE-COMPLIANCE.md](RELEASE-COMPLIANCE.md).
+Owner instruction recorded 2026-10-26. Source: the complete requirements supplied by the owner and [current official RuStore rules](https://www.rustore.ru/help/developers/publishing-and-verifying-apps/requirement-apps), reviewed 2026-10-26. This is a practical summary, not a substitute for the current full rules or legal advice. Recheck affected official provisions when their meaning/version is uncertain and perform the full release review in [RELEASE-COMPLIANCE.md](RELEASE-COMPLIANCE.md).
 
 ## Before accepting implementation scope
 
@@ -24,7 +24,7 @@ Uncertainty is not proof of a violation: investigate it, label the finding unver
 | Reviews,7 | No rating gate, incentives, fake reviews/downloads or abusive complaints. Review replies must be relevant and must not request private data or promote other stores. |
 | Quality,8 | Completed stable native functionality, supported Android compatibility, correct layout, no forced unavailable dependency or store-blocking integrity checks. Keep RuStore version current with other distribution. No duplicate app/account workaround. Test actual startup/offline gameplay, navigation and update/data preservation. |
 | Ads/payments,9 | Declare every actual ad/payment SDK and purchase/subscription flow. Clear costs/rubles/renewal/cancellation before consent. No disguised, uncloseable, accidental or out-of-session ads. Swypetris currently has no ads, payment SDK or purchases; reassess if this changes. |
-| Moderation and enforcement,10–12 | Resubmit only after fixing violations; retain exact artifact/metadata evidence. The stated72-hour moderation window is a platform process, not an agent guarantee. Never claim approval from tests or an accepted upload. Follow applicable takedowns/ongoing duties. |
+| Moderation and enforcement,10–12 | Resubmit only after fixing violations; retain exact artifact/metadata evidence. The 2026-10-26 note cited 72 hours. On 2026-12-17 [§10.2](https://www.rustore.ru/help/developers/publishing-and-verifying-apps/requirement-apps) allowed up to seven days and in some cases up to two weeks. Recheck the live rule and actual application status. No response time is guaranteed. Never claim approval from tests or an accepted upload. Follow applicable takedowns/ongoing duties. |
 
 ## Evidence and decisions
 

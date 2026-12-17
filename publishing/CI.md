@@ -27,6 +27,27 @@ For a PR whose final gate ran in `Full` mode, `tools/release/Promote-LocalEviden
 
 Use the diagnosed [execution profile](EXECUTION-PROFILES.md). One owner reserves one Gradle process and one isolated headless emulator; the current 8-CPU host budget is four workers. Preserve compatible caches. Missing Windows capacity blocks mandatory checks. Unix helper tests and the retired cloud-shell fixture are optional; their omission is not claimed as Linux coverage. `tools/Invoke-RemoteChecks.ps1` always rejects requests, including `-WhatIf`.
 
+## Plan review
+
+On the clean candidate set `$base` to the verified main commit and `$python` to the actual Python executable. Inspect before running stages.
+
+```powershell
+$plan = ./tools/Invoke-LocalChecks.ps1 -Mode PR -BaseSha $base -Python $python -Preview
+$plan | Select-Object schema, purpose, requiresFull, stages, selection
+$plan.reasons | Format-Table path, reason, jvm, android
+```
+
+[select_checks.py](../tools/ci/select_checks.py) reads Git and the current source inventory. [check_plan.py](../tools/ci/check_plan.py) combines paths, consumers, exclusions and separate supplemental obligations. Schema 1 distinguishes purpose from selection. Review the reasons for both sides of renames, missing classes and unexpected scope. Examples from the [workflow fixtures](../tools/ci/test_harness_workflow.py) and the planner follow.
+
+| Input alone | Selection and execution |
+| --- | --- |
+| Guidance Markdown | `none` with `whitespace`. Review links and examples separately. |
+| `tools/Save-TaskHandoff.ps1` | `none` with `whitespace`, `python`, `pester`. Check the Windows suite including setup and teardown. |
+| Mapped app source | `selected` includes ordinary consumers and smoke alongside the complete JVM and quality stages. |
+| Shared selector, unknown input, unresolved change set or isolated harness mixed with app code | `full`. Run with `-Mode Full` and retain the PR number for PR analysis. |
+
+When `requiresFull` is true the runner rejects execution in PR mode. Never trim a plan to avoid escalation. Preview emits no passing evidence. Inspect stage logs for infrastructure failures even when assertion totals look successful. Preserve diagnostics, correct the cause and verify the affected scope. The independent validator checks required stages and original reports. Sonar also needs a matching analysis receipt for the actual revision and PR or main.
+
 ## Evidence and merge enforcement
 
 The local gate records the exact head and base SHA, selected scope, outcomes, durations and report hashes. Missing, failed, incomplete or modified required results cannot authorize a merge. The checked tree must be clean and match the PR head; the remote main base must remain current. Update the branch and validate the new state when main changes. The merge API receives the expected head SHA to reject a concurrent head update.
@@ -44,6 +65,20 @@ Use a single risk-based plan per ticket. Reuse successful evidence only while it
 Provide the existing organization/project configuration and an analysis token to the local scanner through private local configuration/environment. Never print, commit or upload the token. A GitHub Actions secret cannot be read back to provision a local token. Keep automatic analysis disabled to avoid duplicate scans. App changes require a successful Quality Gate (`sonar.qualitygate.wait=true`); missing credentials, failed analysis or timeout block verification. Documentation-only changes need no Sonar scan.
 
 The dedicated Swypetris gate retains new-code reliability/maintainability A, duplication at most 3%, and no High-or-higher new security issues. Medium/Low findings and hotspots require review. Coverage remains reported without a gate threshold; do not silently change these rules. The scanner excludes generated/build directories and PNG/OGG/WAV assets, includes Kotlin/Java sources and consumes complete debug JVM JaCoCo XML. Check imported coverage and analysis identity rather than equating scanner startup with success.
+
+## Release acceptance
+
+Use the [release commands](RELEASE.md) for signing and publication and [TESTING.md](../TESTING.md#required-release-scenarios) for scenario capture. Keep the local provenance, regression reports, signing diagnostics and acceptance bundle private. Only the canonical schema 2 public projection accompanies new public artifacts. A changed private receipt or public projection requires investigation.
+
+Build a separate schema 1 `acceptance.json` beside the private proof or supply `-AcceptancePath` to the publisher. Use the [tested bundle structure](../tools/tests/ReleaseAcceptance.Tests.ps1) with actual observations. Bind identity to commit, version, versionCode, package, apkSha256 and certificateSha256. Reference each receipt by relative file and lowercase SHA-256. Include the physical update from a lower code with matching signer, data retention and launch, the scenario receipts, per-channel reviews with explicit authorization, compliance and exact notes hashes, and ordered channel histories. Start with empty arrays for unattempted channels.
+
+```powershell
+Import-Module ./tools/release/ReleaseAcceptance.psm1
+$decision = Get-ReleaseAcceptance -ProvenancePath $proofPath -AcceptancePath $bundlePath -JavaHome $jdk -Python $python
+$decision | Select-Object Physical, PrePassed, MissingScenarios, GitHub, RuStore, PublicFiles, PostPassed, Complete
+```
+
+Require the target channel's `CanPublish` before a new publication. After a timeout reconcile the remote ID and artifact before retrying. Record [channel observations](../tools/tests/ChannelAcceptance.Tests.ps1) separately. Submission, moderation and approval alone leave public availability unconfirmed. Keep an already public channel intact when another fails. The GitHub publisher invokes `Verify-PublishedRelease.ps1` with `-LocalProvenance` and the parsed `-PrivateProof`. Reference its successful summary in `published`, add the postpublication signed update receipt and check both public identities before claiming `Complete`.
 
 ## Local release and historical evidence
 

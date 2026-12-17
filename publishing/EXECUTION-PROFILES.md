@@ -53,6 +53,30 @@ All builds, Android/JVM/tool checks and signed release verification use local sc
 
 Windows is the sole mandatory verification platform. A missing Windows executor or required API 35 emulator blocks verification; absence of Linux/WSL does not. Unix helper tests and archived cloud-shell tests are optional, and a Windows run does not claim Linux coverage. Never use a cloud fallback. Preserve diagnostics before changing toolchain/environment and then recheck the host profile.
 
+## Private handoff
+
+Keep a small, coupled task with one owner. For an independent check such as comparing documented flags with parameters, prefer the available low-effort model specified in [AGENTS.md](../AGENTS.md). If unavailable, do the work locally or use an available equivalent and record the actual choice. For a larger change, divide files and decisions by dependency, raise reasoning effort for trust boundaries and retain one integration owner. Give every worker the same base, resource limits, prior results and outstanding risks. Only one owner runs Gradle or drives the emulator. Transfer that reservation explicitly after checking active processes on both hosts.
+
+The [offline recovery cases](../tools/tests/HarnessWorkflow.Tests.ps1) use synthetic child 641 of epic 640 and two independent folders. To reproduce the transfer, set `$first` and `$second` to dedicated absolute local paths outside every checkout, without links. For real work choose a private location on each host and review the record before saving. Keep credentials, paths to private data, device IDs, raw logs and artifacts out of summaries.
+
+```powershell
+Import-Module ./tools/harness/TaskSummary.psm1
+$snapshot = New-TaskSummary -Issue 641 -Parent 640 -WorkerId worker-1 -Ownership tools/helper.ps1
+./tools/Save-TaskHandoff.ps1 -Snapshot $snapshot -Root $first -WhatIf
+$sent = ./tools/Save-TaskHandoff.ps1 -Snapshot $snapshot -Root $first
+$sent | Select-Object SnapshotId, Digest, Receipt
+```
+
+The writer can use `SWYPETRIS_HANDOFF_ROOT` instead of `-Root`. Sending leaves receipt `Unconfirmed`. Replaying the same immutable record returns `Unchanged`. Use an already authorized private folder sync or manually transfer the original file at `$sent.File`. The scripts do not configure a provider or guarantee delivery. Give the reader the expected snapshot ID and full file digest independently. For a manual transfer add `-File $receivedFile` with its absolute local path to the read below. Both routes use the same validator and collapse identical copies.
+
+```powershell
+Import-Module ./tools/harness/HandoffStore.psm1
+$read = Get-TaskHandoff -Root $second -ExpectedSnapshotId $expectedId -ExpectedDigest $expectedDigest
+$read | Select-Object Receipt, Findings, Heads
+```
+
+Require `ObservedOnThisHost` on the receiving host, inspect findings and confirm lineage and file ownership. A receipt proves local visibility only. If the root is unavailable, inspect a manual copy or [resume from authoritative sources](DEVELOPMENT-WORKFLOW.md#inspect-and-resume). Preserve corrupt or conflicting originals. Recover missing predecessors, resolve overlapping assignments with the coordinator and join reviewed sibling heads in a new snapshot with both IDs in `-PredecessorIds`. Never choose by timestamp alone. Recheck Git, issue state, host capacity and original evidence before acting. Missing commits leave checks unknown. The two-folder exercise proves reader behavior only, without testing a live provider or a second computer.
+
 ## Compact task handoff
 
 > Read the ticket and affected code. Reuse the current host profile or diagnose this execution host if new. State the changed behavior, file ownership, resource budget and smallest risk-covering checks. Implement, review and run those checks; reuse valid evidence across agents. Batch the final PR commit and complete its required local gate. Preserve failures and report actual counts/durations, cached results and limitations. After an epic merge, publish the development review required by AGENTS.md.

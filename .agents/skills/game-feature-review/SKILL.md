@@ -10,7 +10,7 @@ Read the relevant rules in [README.md](../../../README.md) and affected gameplay
 Generate a small set of concrete variants when the request calls for ideation. For each serious option, evaluate:
 
 - Whether its action and feedback remain understandable with one finger and the existing gesture vocabulary.
-- Effects on a short puzzle decision, pacing, difficulty across Easy / Medium / Hard, and learning cost.
+- Effects on a short puzzle decision, pacing, the Marathon curve across starting levels 1–15 and historical result compatibility, and learning cost.
 - Interactions with scoring, spawning, progression, victory, loss, saved sessions, and accessibility only where the proposal touches them.
 - Implementation and verification scope relative to the benefit.
 
