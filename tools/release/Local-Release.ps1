@@ -121,12 +121,20 @@ function Assert-ReleaseSnapshot {
 
 function Invoke-LocalReleasePublication {
     [CmdletBinding(SupportsShouldProcess)]
-    param([object]$Client, [string]$Project, [object]$Proof, [string]$Directory, [string]$Notes)
+    param([object]$Client, [string]$Project, [object]$Proof, [string]$Directory, [string]$Notes, [object]$Acceptance)
 $tag = 'v' + $proof.version
 Assert-ReleaseSnapshot $proof $directory
 # Never pass the operator's proof path to an upload. Hold the validated
 # allowlisted document in memory, including during a publication preview.
 [byte[]]$publicBytes = ConvertTo-PublicReleaseBytes -Proof $proof
+$identity = $Acceptance.Identity
+$notesHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($Notes))).ToLowerInvariant()
+if (![object]::Equals($Acceptance.GitHub.CanPublish,$true) -or $Acceptance.GitHubNotesSha256 -cne $notesHash -or
+    $identity.commit -cne $proof.commit -or $identity.version -cne $proof.version -or $identity.versionCode -ne $proof.versionCode -or
+    $identity.package -cne $proof.package -or $identity.certificateSha256 -cne $proof.certificates.app -or
+    $identity.apkSha256 -cne ($proof.artifacts | Where-Object name -CEQ 'Swypetris.apk').sha256) {
+    throw 'Missing or mismatched release acceptance, channel state or reviewed notes.'
+}
 # Only 404 means absent. Authorization, network and service errors stop publication.
 foreach ($path in @("git/ref/tags/$tag", "releases/tags/$tag")) {
     $found = $null

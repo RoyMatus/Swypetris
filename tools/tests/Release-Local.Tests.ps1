@@ -142,6 +142,12 @@ Describe 'Explicit local publication' {
         $proof.smoke.files = @($proof.smoke.files | ForEach-Object { Get-LocalReleaseArtifact (Join-Path $directory 'smoke' $_.name) })
         $proof.regressionSha256 = (Get-LocalReleaseArtifact "$directory/regression/evidence.json").sha256
         $proof.buildSha256 = (Get-LocalReleaseArtifact "$directory/signed-build.json").sha256
+        $acceptance = @{
+            Identity=@{commit=$proof.commit;version=$proof.version;versionCode=$proof.versionCode;package=$proof.package
+                certificateSha256=$proof.certificates.app;apkSha256=$proof.artifacts[0].sha256}
+            GitHub=@{CanPublish=$true}
+            GitHubNotesSha256=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes('notes'))).ToLowerInvariant()
+        }
         Mock Assert-LocalReleaseMain {}
         Mock Invoke-GitHubRest {
             param($Client,$Method,$Path,$Body)
@@ -163,14 +169,22 @@ Describe 'Explicit local publication' {
             @{name=[IO.Path]::GetFileName($InFile);size=(Get-Item $InFile).Length;digest=('sha256:' + (Get-FileHash $InFile).Hash.ToLowerInvariant())}
         }
     }
+    It 'blocks an exact signed snapshot without separate release authorization and acceptance' {
+        { Invoke-LocalReleasePublication @{} $TestDrive $proof $directory 'notes' } | Should -Throw '*acceptance*'
+        Should -Invoke Invoke-GitHubRest -Times 0
+    }
+    It 'blocks changes to reviewed release notes' {
+        { Invoke-LocalReleasePublication @{} $TestDrive $proof $directory 'other' -Acceptance $acceptance } | Should -Throw '*acceptance*'
+        Should -Invoke Invoke-GitHubRest -Times 0
+    }
     It 'WhatIf performs no tag release or asset writes' {
-        Invoke-LocalReleasePublication @{} $TestDrive $proof $directory 'notes' -WhatIf
+        Invoke-LocalReleasePublication @{} $TestDrive $proof $directory 'notes' -Acceptance $acceptance -WhatIf
         Should -Invoke Invoke-GitHubRest -Times 0 -ParameterFilter { $Method -ne 'Get' }
         Should -Invoke Invoke-RestMethod -Times 0
     }
     It 'refuses existing tags without any writes' {
         Mock Invoke-GitHubRest { @{object=@{sha=('a' * 40)}} } -ParameterFilter { $Method -eq 'Get' }
-        { Invoke-LocalReleasePublication @{} $TestDrive $proof $directory 'notes' } | Should -Throw '*Refusing to overwrite*'
+        { Invoke-LocalReleasePublication @{} $TestDrive $proof $directory 'notes' -Acceptance $acceptance } | Should -Throw '*Refusing to overwrite*'
         Should -Invoke Invoke-GitHubRest -Times 0 -ParameterFilter { $Method -ne 'Get' }
     }
     It 'does not treat service errors as absent releases' {
@@ -178,18 +192,18 @@ Describe 'Explicit local publication' {
             $response = [Net.Http.HttpResponseMessage]::new([Net.HttpStatusCode]::ServiceUnavailable)
             throw [Microsoft.PowerShell.Commands.HttpResponseException]::new('Unavailable', $response)
         } -ParameterFilter { $Method -eq 'Get' }
-        { Invoke-LocalReleasePublication @{} $TestDrive $proof $directory 'notes' } | Should -Throw '*Unavailable*'
+        { Invoke-LocalReleasePublication @{} $TestDrive $proof $directory 'notes' -Acceptance $acceptance } | Should -Throw '*Unavailable*'
         Should -Invoke Invoke-GitHubRest -Times 0 -ParameterFilter { $Method -ne 'Get' }
     }
     It 'never sends the original runtime proof to the upload endpoint' {
         $proof | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $directory 'local-release-provenance.json')
-        $null = Invoke-LocalReleasePublication @{} $TestDrive $proof $directory 'notes'
+        $null = Invoke-LocalReleasePublication @{} $TestDrive $proof $directory 'notes' -Acceptance $acceptance
         Should -Invoke Invoke-RestMethod -Times 0 -Exactly -ParameterFilter {
             $InFile -and [IO.Path]::GetFileName($InFile) -ceq 'local-release-provenance.json'
         }
     }
     It 'uploads all four assets before making the draft public' {
-        $published = Invoke-LocalReleasePublication @{} $TestDrive $proof $directory 'notes'
+        $published = Invoke-LocalReleasePublication @{} $TestDrive $proof $directory 'notes' -Acceptance $acceptance
         $published.draft | Should -BeFalse
         Should -Invoke Invoke-RestMethod -Times 4 -Exactly
         Should -Invoke Invoke-RestMethod -Times 1 -Exactly -ParameterFilter { $Body -is [byte[]] }
@@ -200,21 +214,21 @@ Describe 'Explicit local publication' {
     ) {
         $file = $_
         Set-Content (Join-Path $directory $file) 'changed'
-        { Invoke-LocalReleasePublication @{} $TestDrive $proof $directory 'notes' } | Should -Throw '*mismatch*'
+        { Invoke-LocalReleasePublication @{} $TestDrive $proof $directory 'notes' -Acceptance $acceptance } | Should -Throw '*mismatch*'
         Should -Invoke Invoke-GitHubRest -Times 0
     }
     It 'rejects a failed runtime with a refreshed file hash' {
         Set-Content "$directory/smoke/observations.json" '["failed"]'
         $proof.smoke.files[0] = Get-LocalReleaseArtifact "$directory/smoke/observations.json"
-        { Invoke-LocalReleasePublication @{} $TestDrive $proof $directory 'notes' } | Should -Throw '*signed runtime*'
+        { Invoke-LocalReleasePublication @{} $TestDrive $proof $directory 'notes' -Acceptance $acceptance } | Should -Throw '*signed runtime*'
     }
     It 'blocks an old private proof even for preview' {
-        { Invoke-LocalReleasePublication @{} $TestDrive (New-Proof) $directory 'notes' -WhatIf } | Should -Throw
+        { Invoke-LocalReleasePublication @{} $TestDrive (New-Proof) $directory 'notes' -Acceptance $acceptance -WhatIf } | Should -Throw
         Should -Invoke Invoke-GitHubRest -Times 0
     }
     It 'leaves the draft unpublished if any upload digest mismatches' {
         Mock Invoke-RestMethod { @{name='Swypetris.apk';size=1;digest='sha256:bad'} }
-        { Invoke-LocalReleasePublication @{} $TestDrive $proof $directory 'notes' } | Should -Throw '*Uploaded draft asset mismatch*'
+        { Invoke-LocalReleasePublication @{} $TestDrive $proof $directory 'notes' -Acceptance $acceptance } | Should -Throw '*Uploaded draft asset mismatch*'
         Should -Invoke Invoke-GitHubRest -Times 0 -ParameterFilter { $Method -eq 'Patch' }
     }
 }
