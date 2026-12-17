@@ -277,12 +277,19 @@ class MusicSettingsFruitTest {
             val selection = model.musicSelection
             val playlist = field(audit.real, "playlist") as PlaylistClock
             val occurrence = playlist.occurrence
+            fun hostHasFocus(): Boolean {
+                var focused = false
+                scenario.onActivity { focused = it.hasWindowFocus() }
+                return focused
+            }
             for (dismissal in listOf("outside", "back", "same")) {
+                compose.waitUntil(5000) { hostHasFocus() }
                 val position = track.playbackHeadPosition
                 audit.modes.clear()
                 openRealMusicDropdown()
-                var focused = true
-                scenario.onActivity { focused = it.hasWindowFocus() }
+                // Compose can display the menu before Android transfers input focus to the popup.
+                compose.waitUntil(5000) { !hostHasFocus() }
+                val focused = hostHasFocus()
                 Log.i("MusicDropdownAudit", "dismissal=$dismissal activityFocused=$focused " +
                     "trackState=${track.playState} position=$position")
                 assertFalse("Must exercise the native popup window", focused)
