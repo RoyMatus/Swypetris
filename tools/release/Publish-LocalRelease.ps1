@@ -19,10 +19,8 @@ $directory = Split-Path -Parent (Resolve-Path -LiteralPath $ProvenancePath).Path
 if ([IO.Path]::GetFileName($ProvenancePath) -cne 'local-release-provenance.json') { throw 'Use the original local release provenance filename.' }
 $client = New-GitHubClient 'RoyMatus/Swypetris'
 Assert-LocalReleaseMain $client $project $proof.commit
-foreach ($entry in $proof.artifacts) { Assert-LocalReleaseArtifact $entry (Join-Path $directory $entry.name) }
-foreach ($entry in $proof.smoke.files) { Assert-LocalReleaseArtifact $entry (Join-Path (Join-Path $directory 'smoke') $entry.name) }
+Assert-ReleaseSnapshot $proof $directory
 $regressionPath = Join-Path $directory 'regression/evidence.json'
-if ((Get-FileHash -LiteralPath $regressionPath -Algorithm SHA256).Hash.ToLowerInvariant() -cne $proof.regressionSha256) { throw 'Regression evidence hash mismatch.' }
 $regression = Get-Content -LiteralPath $regressionPath -Raw | ConvertFrom-Json
 $null = Assert-LocalVerificationEvidence -EvidencePath $regressionPath -Project $project -HeadSha $proof.commit -BaseSha $regression.base -RequireFull -Python $Python
 $null = Assert-PublishedReleaseFiles -Directory $directory -Version $proof.version
@@ -41,5 +39,5 @@ if ([string]::IsNullOrWhiteSpace($notes)) { throw 'Release notes must not be emp
 $tag = 'v' + $proof.version
 $published = Invoke-LocalReleasePublication -Client $client -Project $project -Proof $proof -Directory $directory -Notes $notes -WhatIf:$WhatIfPreference
 if (!$published) { return }
-& (Join-Path $PSScriptRoot 'Verify-PublishedRelease.ps1') -Tag $tag -LocalProvenance -JavaHome $JavaHome
+& (Join-Path $PSScriptRoot 'Verify-PublishedRelease.ps1') -Tag $tag -LocalProvenance -PrivateProof $proof -JavaHome $JavaHome
 Write-Output "Published and verified: $($published.html_url)"

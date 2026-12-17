@@ -25,7 +25,7 @@ $devices = @(& $adb devices -l)
 if ($LASTEXITCODE -ne 0 -or !($devices | Where-Object { $_ -match "^$([regex]::Escape($Serial))\s+device\s" })) { throw 'Explicit emulator is not online.' }
 $deviceModel = & $adb -s $Serial shell getprop ro.product.model
 if ($LASTEXITCODE -ne 0) { throw 'Cannot identify release emulator.' }
-Write-Output "Signed release smoke device: $Serial ($deviceModel). Only Swypetris data on this emulator will be reset."
+Write-Output 'Only Swypetris data on the selected release emulator will be reset.'
 $previousJava = $env:JAVA_HOME
 $previousPath = $env:PATH
 $started = [datetimeoffset]::UtcNow
@@ -63,14 +63,18 @@ try {
     Assert-LocalReleaseMain $client $project $commit
     Copy-LocalReleaseRegression -EvidencePath $EvidencePath -Destination (Join-Path $directory 'regression')
     $null = Assert-LocalVerificationEvidence -EvidencePath (Join-Path $directory 'regression/evidence.json') -Project $project -HeadSha $commit -BaseSha $evidence.base -RequireFull -Python $Python
+    $metadata = Get-Content -LiteralPath (Join-Path $directory 'update.json') -Raw | ConvertFrom-Json
     $proof = [ordered]@{
         schema=1; kind='swypetris-local-release'; repository='RoyMatus/Swypetris'; result='passed'
+        package='ru.itoltec.swypetris'; versionCode=$metadata.versionCode; gate='Full'
+        buildSha256=(Get-FileHash -LiteralPath (Join-Path $directory 'signed-build.json')).Hash.ToLowerInvariant()
         commit=$commit; version=$version; verifiedUtc=[datetimeoffset]::UtcNow.ToString('o'); regressionSha256=$regressionHash
         certificates=@{ app=($build.roles | Where-Object role -EQ app).certificateSha256; upload=($build.roles | Where-Object role -EQ upload).certificateSha256 }
         artifacts=@(foreach ($name in @('Swypetris.apk', "Swypetris-$version.aab", 'update.json', 'SHA256SUMS.txt')) { Get-LocalReleaseArtifact (Join-Path $directory $name) })
         smoke=@{ result='passed'; serial=$Serial; model=[string]$deviceModel; files=@(Get-ChildItem -LiteralPath $smoke -File | ForEach-Object { Get-LocalReleaseArtifact $_.FullName }) }
     }
-    Assert-LocalReleaseProvenance $proof $commit $version
+    Assert-ReleaseSnapshot $proof $directory
+    $null = New-PublicReleaseProvenance -Proof $proof
     $proof | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (Join-Path $directory 'local-release-provenance.json') -Encoding utf8NoBOM
     $summary.result = 'passed'
 } finally {
