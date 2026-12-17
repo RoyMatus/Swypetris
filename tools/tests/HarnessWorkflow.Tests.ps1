@@ -29,6 +29,12 @@ BeforeAll {
 AfterAll {
     $prefix=[IO.Path]::GetFullPath($checkout)+[IO.Path]::DirectorySeparatorChar
     Get-Module -All | Where-Object { $_.Path -and $_.Path.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase) } | Remove-Module -Force
+    # Windows marks loose Git objects read-only. Pester owns the directory
+    # removal and must be able to delete this fixture after all assertions.
+    if ($IsWindows -and $checkout -eq (Join-Path $TestDrive 'reader')) {
+        Get-ChildItem -LiteralPath (Join-Path $checkout '.git/objects') -File -Force -Recurse |
+            ForEach-Object { $_.IsReadOnly = $false }
+    }
     if ($priorState) { $global:offlineHarness=$priorValue }
     else { Remove-Variable offlineHarness -Scope Global -ErrorAction SilentlyContinue }
     $global:LASTEXITCODE=$priorExit
