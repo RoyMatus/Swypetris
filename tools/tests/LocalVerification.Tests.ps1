@@ -28,6 +28,7 @@ BeforeAll {
     }
     function Invoke-FakeLocalToolProcess {
         $global:LASTEXITCODE = 0
+        if ($env:SWYPETRIS_TEST_PYTHON -ceq 'Invoke-FakeLocalPython') { 'Explicit test interpreter received' }
         "Windows tool fixture passed $args"
     }
     function Invoke-EmptyLocalToolProcess { $global:LASTEXITCODE = 0; '  ' }
@@ -277,7 +278,10 @@ Set-Content (Join-Path $OutputDirectory 'sonar-receipt.json') "$Head $Branch $Pu
         $global:localGatePlan = New-FixturePlan ($global:localGateCases | Where-Object name -eq 'tool')
         Mock Get-Process { @{Path='Invoke-FakeLocalToolProcess'} }
         $destination = Join-Path $TestDrive 'windows-tools'
+        $previousInterpreter = $env:SWYPETRIS_TEST_PYTHON
         & $runner -BaseSha ('b'*40) -Python Invoke-FakeLocalPython -OutputDirectory $destination
+        $env:SWYPETRIS_TEST_PYTHON | Should -BeExactly $previousInterpreter
+        (Get-Content (Join-Path $destination 'pester.log') -Raw) | Should -Match 'Explicit test interpreter received'
         $doc = Get-Content (Join-Path $destination 'evidence.json') -Raw | ConvertFrom-Json
         $doc.platform | Should -Be 'Windows'
         $doc.result | Should -Be 'passed'

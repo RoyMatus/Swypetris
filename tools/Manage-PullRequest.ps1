@@ -23,6 +23,7 @@ param(
     [string]$BodyFile,
     [ValidateRange(1, 1000000)][int]$PullRequestNumber,
     [string]$EvidencePath,
+    [string]$EpicDeliveryPath,
     [int[]]$KeepOpenIssueNumbers,
     [string]$Python = 'python',
     [switch]$Draft
@@ -97,6 +98,7 @@ if ($Action -eq 'Update') {
     return
 }
 
+if ($pr.number -ne $PullRequestNumber) { throw 'Unexpected pull request identity.' }
 $checks = @()
 $statuses = @()
 $requiredChecks = @()
@@ -106,14 +108,17 @@ if ($pr.state -eq 'open' -and !$pr.merged) {
     $requiredChecks = @(Get-GitHubRequiredChecks -Client $client -Branch $pr.base.ref)
 }
 $localVerified = $false
+$route = $null
 $localError = 'Local verification evidence is required.'
 if ($EvidencePath -and $pr.state -eq 'open' -and !$pr.merged) {
     try {
         Import-Module (Join-Path $PSScriptRoot 'LocalVerification.psm1') -Force
+        Import-Module (Join-Path $PSScriptRoot 'harness/EpicDelivery.psm1')
         $project = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
         $baseRef = Invoke-GitHubRest -Client $client -Method Get -Path "git/ref/heads/$($pr.base.ref)"
         $verifiedBase = $baseRef.object.sha
-        $null = Assert-LocalVerificationEvidence -EvidencePath $EvidencePath -Project $project -HeadSha $pr.head.sha -BaseSha $verifiedBase -PullRequestNumber $PullRequestNumber -Python $Python
+        $route = Get-EpicDeliveryRoute -Client $client -PullRequest $pr -Base $verifiedBase -Project $project -PlanPath $EpicDeliveryPath -Python $Python
+        $null = Assert-LocalVerificationEvidence -RequireFull:$route.RequireFull -EvidencePath $EvidencePath -Project $project -HeadSha $pr.head.sha -BaseSha $verifiedBase -PullRequestNumber $PullRequestNumber -Python $Python
         $localVerified = $true
     } catch { $localError = $_.Exception.Message }
 }
@@ -139,6 +144,7 @@ if ($Action -eq 'Inspect') {
         Checks = $checkSummary
         Statuses = $statusSummary
         RequiredChecks = $requiredSummary
+        DeliveryMode = $route.Mode
         ReadyToMerge = ($blockers.Count -eq 0)
         Blockers = $blockers
     }
@@ -150,12 +156,23 @@ Assert-GitHubPullRequestReady -PullRequest $pr -Checks $checks -Statuses $status
 if ($KeepOpenIssueNumbers) { Assert-GitHubIssuesRemainOpen -Client $client -PullRequest $pr -IssueNumbers $KeepOpenIssueNumbers }
 
 if ($PSCmdlet.ShouldProcess("$Repository PR #$PullRequestNumber", 'Merge via squash')) {
-    # Recheck the base immediately before merge. GitHub's merge endpoint only supports expected HEAD.
-    $latestBase = Invoke-GitHubRest -Client $client -Method Get -Path "git/ref/heads/$($pr.base.ref)"
-    if ($latestBase.object.sha -ne $verifiedBase) { throw 'Base advanced after local verification; update and verify again.' }
-    $null = Assert-LocalVerificationEvidence -EvidencePath $EvidencePath -Project $project -HeadSha $pr.head.sha -BaseSha $verifiedBase -PullRequestNumber $PullRequestNumber -Python $Python
-    if ($KeepOpenIssueNumbers) { Assert-GitHubIssuesRemainOpen -Client $client -PullRequest $pr -IssueNumbers $KeepOpenIssueNumbers }
-    $result = Invoke-GitHubRest -Client $client -Method Put -Path "pulls/$PullRequestNumber/merge" -Body @{ merge_method = 'squash'; sha = $pr.head.sha }
-    if ($result.merged -ne $true) { throw "GitHub did not confirm the merge of PR #$PullRequestNumber." }
-    [pscustomobject]@{ Number = $PullRequestNumber; Merged = $result.merged; Sha = $result.sha; Message = $result.message }
+    $lease = if ($route.RequireFull) { Enter-EpicCoordinator }
+    try {
+        $fresh = Invoke-GitHubRest -Client $client -Method Get -Path "pulls/$PullRequestNumber"
+        if ($fresh.number -ne $PullRequestNumber -or $fresh.state -ne 'open' -or $fresh.merged -or $fresh.draft -or
+            $fresh.head.sha -cne $pr.head.sha -or $fresh.head.ref -cne $pr.head.ref -or $fresh.base.sha -cne $verifiedBase -or
+            $fresh.body -cne $pr.body) { throw 'Pull request changed after verification.' }
+        $final = Get-EpicDeliveryRoute -Client $client -PullRequest $fresh -Base $verifiedBase -Project $project -PlanPath $EpicDeliveryPath -Python $Python
+        if ($final.Identity -cne $route.Identity -or $final.Mode -cne $route.Mode) { throw 'Delivery route changed.' }
+        $null = Assert-LocalVerificationEvidence -RequireFull:$final.RequireFull -EvidencePath $EvidencePath -Project $project -HeadSha $pr.head.sha -BaseSha $verifiedBase -PullRequestNumber $PullRequestNumber -Python $Python
+        if ($KeepOpenIssueNumbers) { Assert-GitHubIssuesRemainOpen -Client $client -PullRequest $pr -IssueNumbers $KeepOpenIssueNumbers }
+        # GitHub's merge endpoint only supports expected HEAD. Read main last.
+        $latestBase = Invoke-GitHubRest -Client $client -Method Get -Path "git/ref/heads/$($pr.base.ref)"
+        if ($latestBase.object.sha -ne $verifiedBase) { throw 'Base advanced after local verification; update and verify again.' }
+        $result = Invoke-GitHubRest -Client $client -Method Put -Path "pulls/$PullRequestNumber/merge" -Body @{ merge_method = 'squash'; sha = $pr.head.sha }
+        if ($result.merged -ne $true) { throw "GitHub did not confirm the merge of PR #$PullRequestNumber." }
+        [pscustomobject]@{ Number = $PullRequestNumber; Merged = $result.merged; Sha = $result.sha; Message = $result.message }
+    } finally {
+        if ($lease) { $lease.ReleaseMutex(); $lease.Dispose() }
+    }
 }
