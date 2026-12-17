@@ -1,6 +1,6 @@
 # Project policy and enforcement
 
-Current verification runs locally. [CI.md](CI.md) and `tools/ci/select_checks.py` own check scope; [AGENTS.md](../AGENTS.md) owns agent behavior. Do not duplicate executable matrices in skills or roles.
+Current verification runs locally. [CI.md](CI.md) and the planner in `tools/ci/check_plan.py` invoked by `tools/ci/select_checks.py` own check scope; [AGENTS.md](../AGENTS.md) owns agent behavior. Do not duplicate executable matrices in skills or roles.
 
 | Rule | Enforcing owner | Required behavior |
 | --- | --- | --- |
@@ -10,7 +10,7 @@ Current verification runs locally. [CI.md](CI.md) and `tools/ci/select_checks.py
 | App/tool checks and diagnostics | Local selector, runners and validators | Preserve quality thresholds, required platform checks and failure evidence |
 | Sonar Quality Gate | Local scanner plus SonarQube Cloud | This is the sole remote analysis exception; credentials or gate failure block applicable checks |
 | Signed release | Exact-main local full regression and signed verification | Preserve certificates, runtime smoke and artifact hashes; verification never publishes |
-| Publication | Explicit local publisher | Require authorization, compliance and provenance; never overwrite a release/tag |
+| Publication | Explicit local publisher | Require authorization, compliance and [independent acceptance](CI.md#release-acceptance) for the intended channel. Publish only reviewed assets and public provenance. Never overwrite a release/tag |
 | Release tag integrity | GitHub protected v* tags | Preserve no-update/no-delete rules and no bypass actors |
 | Issue closure | Closes #N on merged PR | Confirm closure and add one final evidence comment |
 | Project membership/status | Local Sync-IssueProject.ps1 and observed native automation | Inspect/repair via API; never infer built-in automation is enabled |
@@ -27,6 +27,10 @@ GitHub Actions definitions are archived outside `.github/workflows`; cloud dispa
 The former `release-signing` Environment and stored secrets are historical configuration; preserve them unless separately assigned. Local signing uses the existing private keys and protected local credentials. Historical published-release provenance remains verifiable; it does not authorize new cloud execution. Existing dated reports describe their measured past configuration and are not current instructions.
 
 ## Delivery and compliance
+
+Sequential delivery remains the default throughout #345. The [future integration pilot](DEVELOPMENT-WORKFLOW.md#future-integration-pilot) needs a separate reviewed decision after integrated acceptance. A branch name, issue comment, task summary, successful fixture or local switch grants no permission. If the policy cannot be verified, keep sequential delivery and reconcile any partial work before changing routes.
+
+The reusable controls are source identity, scoped writes, explicit authority, hash verification and recovery by readback. Swypetris binds them to this repository, its Project, game inventory, signing identities and distribution rules. A private [handoff](EXECUTION-PROFILES.md#private-handoff) is advisory and cannot close an issue, authorize a merge or attest publication.
 
 Before a major/substantial release, complete [RELEASE-COMPLIANCE.md](RELEASE-COMPLIANCE.md) for exact intended artifacts using current official RuStore and GitHub requirements. Mandatory violations or unverified owner items block publication independently of technical checks.
 

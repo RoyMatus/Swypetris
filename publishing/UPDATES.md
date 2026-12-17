@@ -18,7 +18,28 @@ The existing durable hourly automatic-check interval, rolling 59 manual starts p
 
 `StoreComplianceTest` inspects the installed package permissions and checks that the GitHub action opens a release page instead of an APK installer. `UpdateDeliveryRecoveryTest` checks legacy cleanup without changing game settings. Update-check/persistence tests cover offline launch, postponement, throttling and durable request reservations.
 
-Release checks must also inspect the final signed manifest and test an actual old-to-new package replacement with the original signer and retained game data. In-app PackageInstaller/unknown-source acceptance is obsolete because that feature was removed. `SignedUpdateScenarioTest.liveGitHubDownloadChecksSignerBeforeInstaller` retains its historical selector for automation compatibility: it downloads and validates the public APK in an opt-in test fixture only; it cannot invoke an installer. Use a compatible application-signed older-version fixture for the required postpublication integrity scenario. Public file/signature verification does not establish RuStore moderation or store-managed update completion.
+Inspect the final signed manifest. Test an actual old-to-new package replacement
+with the original signer, saved game, settings and records intact. Keep this
+physical acceptance separate from the postpublication integrity test and store
+moderation. No in-game package installer or unknown-source prompt remains.
+
+After the new GitHub release is publicly available, prepare a compatible older
+application-signed fixture with a lower version name and code and its matching
+instrumentation APK. Use the same package and original application certificate
+as the release. Check both APKs before installing on the isolated emulator.
+Retain `fixture-badging.txt` from `aapt dump badging` on the older app and
+`fixture-signer.txt` from `apksigner verify --print-certs` on that APK.
+Check the successful tool exits and keep the original outputs private.
+
+Run [the required signed-update scenario](../TESTING.md#required-release-scenarios)
+using the newly published version. The historical method name
+`SignedUpdateScenarioTest.liveGitHubDownloadChecksSignerBeforeInstaller` remains
+for compatibility. Only this test fixture downloads and validates the GitHub APK.
+It deletes the file without invoking an installer. A debug-signed fixture,
+`expectSignerMismatch=true`, a saved API response or a skipped result cannot
+supply the required positive live scenario. Record rate limits as a blocker.
+Anonymous public-file verification, this on-device test and RuStore acceptance
+each have independent evidence in the [acceptance procedure](CI.md#release-acceptance).
 
 Sources reviewed 26 October 2026: [RuStore SDK 10.5.1](https://www.rustore.ru/help/sdk/updates/kotlin-java/10-5-1) and [RuStore requirements](https://www.rustore.ru/help/developers/publishing-and-verifying-apps/requirement-apps). The moderator explicitly rejected 1.11.2's REQUEST_INSTALL_PACKAGES declaration; the earlier permission rationale is superseded.
 
@@ -30,6 +51,9 @@ Signed installer fixtures exercised Android 11 (API 30): permission denial/postp
 
 These installer fixtures staged the signed APK in private app storage; they prove validation/installation and persistence, not a prepublication live GitHub download. Stream cancellation, truncated/oversized input and checksum rejection are covered by JVM tests. Live RuStore account/store completion was not exercised and is not established by the emulator results.
 ## Update diagnostics and signed fixtures (#181, 8 October 2026)
+
+**Historical record.** The following results and diagnostic behavior describe
+the former installer. Use [Verification](#verification) for current releases.
 
 Download failures now retain an explicit reason (network, incomplete download, integrity, package/version, signer, storage, or persistence). Logcat tag `SwypetrisUpdates` retains the original exception and failing stage. Retry starts a new attempt rather than reopening an old failure. Validation remains strict and invalid files are removed before installation.
 

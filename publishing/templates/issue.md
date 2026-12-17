@@ -2,23 +2,26 @@
 
 ## Request and evidence
 
-Problem/request: <trigger and current behavior>. Evidence: <observed source, date, link/log>. Unknowns: <what remains unverified>.
+<Describe the observed problem, dated source or log, remaining uncertainty and expected outcome. Keep unrelated behavior unchanged.>
 
-## Outcome and boundaries
+**Owned scope** — <comma-separated literal repository-relative paths>
 
-Intended behavior: <observable before/after>. Authorized files/systems: <scope>. Exclusions: <adjacent behavior to preserve>. Delivery owner/assignee: RoyMatus; original author: <GitHub author, never rewritten>. Parent epic: <native issue number or not applicable>. Execution position: <queue position>; technical dependencies: <only real blockers, or none>.
+<Identify excluded systems, the original GitHub author, delivery owner RoyMatus, native parent, queue position and actual technical blockers. Use standalone when applicable.>
 
 ## Acceptance and verification
 
-- [ ] <measurable behavior, including edge cases and preserved behavior>
-- [ ] <measurable delivery/closure condition>
+- [ ] <Observable behavior, edge cases and boundaries preserved.>
+- [ ] <Risk, selected local check, pass condition and evidence location.>
+- [ ] <Observed behavioral RED, GREEN and verification after refactoring, or justified exception with alternative checks under [TESTING.md](../../TESTING.md#tdd-for-behavior-changes).>
+- [ ] <Verified PR head, current main base, required mode, and any separate release obligations.>
+- [ ] <Merge SHA, completed closure, exactly one completion comment and verified Done card.>
 
-Risk and selected local check: <risk -> check and evidence>. Final exact-head PR gate: required. Release gate: <required when releasing, otherwise not applicable>. Testing Project value: <choose only if the current Project schema exposes it; otherwise not applicable>.
+## Coordination
 
-TDD plan: <acceptance scenario and selected test level for RED/GREEN, or exception reason and alternative checks under [TESTING.md](../../TESTING.md#tdd-for-behavior-changes)>. Trial position: <1/3, 2/3 or 3/3 with prior pilot ticket links while the three-ticket trial is active; otherwise not applicable>.
+<Choose Work Type, Priority, labels and milestone from evidence. Explain unavailable fields. Verify Project owner and global ID, preview the scoped write and record the re-read result.>
 
-## Metadata decision
+Start in Backlog. Move to In Progress at execution and Testing during final verification. Return to In Progress for rework. Preserve On Hold until resumed. Record cancellation with its reason and `not_planned`.
 
-Work Type: <value and reason>. Priority: <value and reason>. Status: Backlog until actual execution; In Progress when started; Testing during final verification; Done after delivery. Preserve On Hold until resumed. Labels: <values/reasons>. Milestone: <approved target, Unscheduled, Merged - unreleased, Historical - release unverified or Not planned, with evidence>. Project membership: <verified Project number or access limitation>. Derived/inapplicable fields: <reviewer, repository, timestamps, PRs, parent/progress as applicable>. Cancellation: <reason, `not_planned`, and decision summary only if cancelled>.
+<Identify linked branch, worktree, actual owner and delivery route. Use a separate completion PR with `Closes #N` by default. Keep the issue open during preparatory merges with `-KeepOpenIssueNumbers N`. For an approved integrated pilot, link the registration, tested contribution and final combined PR.>
 
-API write record: <`-WhatIf` preview, applied fields, re-read result/native order>. Final PR: `Closes #N`; preparatory PR: `-KeepOpenIssueNumbers N`.
+<Report stale evidence, handoff gaps and outstanding risks. Follow the [delivery workflow](../DEVELOPMENT-WORKFLOW.md).>

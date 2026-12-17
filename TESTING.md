@@ -55,7 +55,8 @@ measurement; no physical-device frame rate or baseline speedup is implied.
 
 `MenuFrameEvidenceTest` requires `menuFrames=true`. It records the real menu
 Activity while switching the twelve approved themes twice, exporting observed
-frame timings, process memory and screenshots. It is skipped in ordinary
+frame timings, process memory and lifecycle results. Screenshots require an
+additional `menuFrameCapture=true` measurement run. It is skipped in ordinary
 regression; measurements are specific to the selected device and observation
 interval, with no frame-rate threshold or memory-leak verdict.
 
@@ -65,7 +66,14 @@ Every completed Gradle invocation writes a timestamped log and JSON summary in i
 
 Agree acceptance criteria and material visual/audio references before implementation. Run focused checks at meaningful checkpoints; after a failure, diagnose and exercise the failed scenario before broader checks. Prepare final code, tests, documentation and English PR text before its required local gate; API-only description edits need no new code commit. Do not repeat successful unchanged full suites after each small edit. Use full local regression for cross-system risk or unresolved failures. Build the final signed candidate after the feature set is complete; earlier signed candidates are warranted for signing, self-update, release shrinking or packaging changes. Preserve per-issue PR checks and same-commit local main release gates.
 
-Final local PR checks use `tools/ci/select_checks.py` for affected Android classes plus SmokeTest on an explicit API 35 emulator. App checks retain complete debug JVM coverage even with narrow Android selection. Shared/unmapped inputs select full regression. `Invoke-LocalChecks.ps1` records exact head/base and required results; merge uses that evidence, not a hosted status. The exact-main local release gate adds full tool/JVM/Android/quality checks and independent signed artifact/runtime verification. No GitHub Actions or self-hosted runner is used. SonarQube Cloud is the explicit exception: its scanner runs locally and awaits the remote Quality Gate. Missing local capacity blocks completion. Physical-device use remains limited to device-specific behavior.
+[CI.md](publishing/CI.md) owns mandatory check scope, commands and evidence.
+Review `Invoke-LocalChecks.ps1 -Preview` against the real base. Tool-only
+checks can stop at whitespace, Python and Pester. App checks retain full JVM
+coverage and the selected API 35 tests including `SmokeTest`. Shared or unknown
+inputs require explicit `-Mode Full`. Keep one heavy-check owner and preserve
+the [release acceptance steps](publishing/RELEASE.md), including physical
+device checks. Build and verify locally on Windows. The local Sonar scanner
+must await the remote Quality Gate when selected.
 
 ## Required release scenarios
 
@@ -77,25 +85,64 @@ run that measurement only when the user separately requests it.
 
 | Scenario | Required instrumentation arguments | Release stage and retained evidence |
 | --- | --- | --- |
-| `FireworkRenderingTest.exportsDeterministicBoundaryFrames` | `fireworkPhase=release-<version>` (replace version dots with underscores, e.g. `release-v1_11_5`) | Before publication: passing result, frame exports and manifest. Extra benchmark/video switches remain optional. |
+| `FireworkRenderingTest.exportsDeterministicBoundaryFrames` | `fireworkPhase=release-v1_11_6` for example version `1.11.6` | Before publication, retain passing result, frame exports and manifest. Run optional benchmarks or video captures separately. |
 | `MaterialFrameEvidenceTest.realActivityFrames` | `materialFrames=true` | Before publication: passing result, frame statistics and screenshots. |
 | `MenuFrameEvidenceTest.realMenuFrames` | `menuFrames=true` | Before publication: passing result, frame/memory observations and lifecycle results. |
 | `SignedUpdateScenarioTest.liveGitHubDownloadChecksSignerBeforeInstaller` | `signedUpdateVersion=<newly published version>` | After publication: passing public APK download and signer validation using an explicitly prepared compatible signed older-version fixture. |
 
-Run the selected supplemental classes on an explicit isolated emulator with
-their activation arguments. Record commands, release commit/version, XML/log
-results and generated files under ignored verification output. Missing fixtures,
-network limits, failures or skips leave release acceptance incomplete; report
-them and do not count them as success. These are mandatory agent release steps;
-the current release scripts and ordinary focused runner do not activate them
-automatically.
+Run each case separately on the explicitly selected isolated emulator. Use
+`adb devices -l` to confirm the target. For prepublication, prepare the matching
+debug pair with [Prepare-DirectInstrumentation.ps1](tools/ci/Prepare-DirectInstrumentation.ps1).
+Use a new private capture directory per release attempt under ignored
+`app/build/verification/`. Pull each export before changing packages. Check
+that files came from this run. Keep serials and local paths out of public reports.
 
-The signed-update scenario needs an already published GitHub release. An
-ordinary debug installation is not a positive signer-match fixture for a
-production-signed APK. Follow the [current update-verification contract](publishing/UPDATES.md#verification).
-Keep the existing prepublication signed smoke and old-to-new package-replacement checks;
-public-file verification does not replace the postpublication scenario. Do not
-report full release acceptance until all four supplemental scenarios have passed.
+In PowerShell, set `$serial` to the verified emulator, `$version` to the target
+version without the leading `v` and `$capture` to the private directory. Use
+`adb` from the selected SDK. The first line of each local log is the exact
+device-side command consumed by [ScenarioAcceptance.ps1](tools/release/ScenarioAcceptance.ps1).
+
+```powershell
+function Save-SwypetrisScenarioLog($Case, $Key, $Value) {
+    $runner = 'ru.itoltec.swypetris.test/androidx.test.runner.AndroidJUnitRunner'
+    $target = 'ru.itoltec.swypetris.' + $Case.Replace('.', '#')
+    $command = "am instrument -w -r -e class $target -e $Key $Value $runner"
+    $log = Join-Path $capture "$Case.log"
+    if (Test-Path -LiteralPath $log) { throw 'Preserve the previous capture.' }
+    $command | Set-Content -LiteralPath $log -Encoding utf8NoBOM
+    & adb -s $serial shell $command 2>&1 | Add-Content -LiteralPath $log -Encoding utf8NoBOM
+    if ($LASTEXITCODE) { throw 'Instrumentation command failed.' }
+}
+
+./tools/ci/Prepare-DirectInstrumentation.ps1 -Serial $serial
+$phase = 'release-v' + $version.Replace('.', '_')
+Save-SwypetrisScenarioLog FireworkRenderingTest.exportsDeterministicBoundaryFrames fireworkPhase $phase
+Save-SwypetrisScenarioLog MaterialFrameEvidenceTest.realActivityFrames materialFrames true
+Save-SwypetrisScenarioLog MenuFrameEvidenceTest.realMenuFrames menuFrames true
+```
+
+Collect the following outputs from the target app's external files directory.
+
+- `firework-audit/<phase>/` contains `manifest.tsv` and 45 PNGs across three fixtures.
+- `materials-189/` contains frame statistics and an Activity screenshot for each of the 12 palettes.
+- `menu-frames-307/` contains `samples.csv` with 24 observations, linked frame and memory dumps and `lifecycle.txt`.
+
+Only **after GitHub publication**, use the [older signed fixture](publishing/UPDATES.md#verification)
+on an isolated emulator. With the same capture helper, run the following separately.
+
+```powershell
+./tools/ci/Prepare-DirectInstrumentation.ps1 -Serial $serial -AppApk $olderAppApk -TestApk $compatibleTestApk
+Save-SwypetrisScenarioLog SignedUpdateScenarioTest.liveGitHubDownloadChecksSignerBeforeInstaller signedUpdateVersion $version
+```
+
+For each log, confirm the exact class and method, one test, status codes `1`
+then `0`, `OK (1 test)` and `INSTRUMENTATION_CODE: -1`. A successful adb exit
+alone is insufficient. Supply the log and output hashes in the private
+[release acceptance records](publishing/CI.md#release-acceptance). A missing fixture, a
+network failure, an interrupted test or a skip leaves acceptance incomplete.
+The ordinary focused runner and publication scripts do not activate these cases.
+Prepublication signed smoke and physical old-to-new package replacement remain
+separate. Full release acceptance requires all four cases.
 
 ## Opt-in physical-device energy measurements
 
@@ -155,11 +202,33 @@ Retain the actual test identity, expected/observed RED failure, GREEN result and
 
 Record exceptions in the ticket's check plan with the reason and alternative verification. The table covers routine exceptions; a reproducible scenario that cannot reasonably be automated needs the concrete limitation and an alternative reproduction/acceptance check. Missing capacity does not waive a required check. Do not claim TDD if RED was not observed or was written after the behavior; report the actual verification performed. Intermediate RED results never authorize merge, and mandatory final evidence must still pass for the exact PR head/current base.
 
-For the first three suitable, independently authorized logic/bug tickets after [#303](https://github.com/RoyMatus/Swypetris/issues/303), link the preceding pilot records in each ticket's check plan and record its position (1/3, 2/3 or 3/3) to avoid restarting the trial in a new chat. Use the normal completion records to retain actual focused-check durations, substantive rework and acceptance scenarios missed during implementation; unknown active-work time stays unknown. On the third completion, summarize all three outcomes and any observed process cost. This is a small process trial, not proof of a causal speedup; it does not authorize starting future tickets or replacing the existing release gates.
+The three-ticket trial following [#303](https://github.com/RoyMatus/Swypetris/issues/303)
+is complete. The records in order are
+[#306](https://github.com/RoyMatus/Swypetris/issues/306#issuecomment-6163690949),
+[#307](https://github.com/RoyMatus/Swypetris/issues/307#issuecomment-6167231058)
+and [#297](https://github.com/RoyMatus/Swypetris/issues/297#issuecomment-6168298990).
+Keep the development cycle above. Do not restart the trial or assign a new
+pilot position. Record observed durations, rework and missed acceptance cases.
+Leave missing active time unknown. The trial does not establish a causal speedup.
 
 ## Current verified inventory
 
-The latest completed broad local snapshot is [PR #255](https://github.com/RoyMatus/Swypetris/pull/255), head `251af6c66a92da7c9cac7f76fba6ca2ac06fedbb` on 2026-10-12: **154 JVM cases** and **175 unique Android cases**, 172 passed and three opt-in skips. These are case counts, not assertions, portrait/font fixtures or repeated executions. The default Android skips are `EnergyScenarioTest` (measurement), `SignedUpdateScenarioTest` (explicit signed-install fixture) and `FireworkRenderingTest` (explicit frame/clip export); a normal full regression does not exercise them. Both #248 motion exports passed separately, without being counted as additional unique regression cases. Subsequent changes still need their own applicable exact-head evidence.
+For the #345 documentation review on 2026-12-17, the source inventory matched
+the retained Windows Full XML for [PR #368](https://github.com/RoyMatus/Swypetris/pull/368)
+at `aa1f81ceb9121498988a526330403cab041b7239`. Its **41 JVM classes**
+contributed **185 cached passing cases**. The **72 Android classes** contained
+**248 methods**. On API 35, 243 passed and five opt-in methods were skipped.
+The [four release scenarios](#required-release-scenarios) and the separate
+[energy measurement](#opt-in-physical-device-energy-measurements) account for
+those five skips. The ordinary class selector has 67 classes. Recompute the
+inventory with [select_checks.py](tools/ci/select_checks.py) and compare it to
+each run's XML. Neither source discovery nor the previous report proves a new run.
+
+**Historical snapshot, 2026-10-12.** [PR #255](https://github.com/RoyMatus/Swypetris/pull/255)
+at `251af6c66a92da7c9cac7f76fba6ca2ac06fedbb` recorded 154 JVM and 175 unique
+Android cases. Of those Android cases, 172 passed and three opted out
+(energy, signed update and firework export). Both #248 motion exports passed
+separately. They did not add unique regression cases.
 
 Historical full PR CI additionally ran the one-case picker preflight and a 14-case UI preflight before the complete inventory. Those 15 cases were repeated in the full run, not 15 extra unique tests. The current full local gate runs one complete instrumentation suite; targeted preflights remain available as development checks. The signed APK has a separate menu/settings/new-game/pause/Continue runtime smoke; full instrumentation exercises the debug target. JVM coverage measures debug production code executed by JVM tests and does not include Android/Compose coverage.
 
@@ -167,7 +236,13 @@ The original #62 counts and coverage figures below are historical snapshots, not
 
 ## Test class inventory (#205)
 
-The original #62 baseline on 2026-09-28 had 12 JVM test classes with 65 JUnit methods and 21 Android test classes with 71 methods, plus the `IsolatedStorageRule` fixture. These are historical counts. The following current review records each class's distinct regression purpose and keep/update decision; no class is removed merely to reduce the count.
+The original #62 baseline on 2026-09-28 had 12 JVM test classes with 65 JUnit methods and 21 Android test classes with 71 methods, plus the `IsolatedStorageRule` fixture. The following table tracks current regression ownership. Use it with the [dated inventory](#current-verified-inventory).
+
+Current games use a single Marathon curve. [GameRules](app/src/main/java/ru/itoltec/swypetris/GameRules.kt)
+allows starting levels 1–15. A level 5 start reaches level 6 at 50 cumulative
+lines, then gains a level every ten lines. Continue retains the saved starting
+level. [Difficulty](app/src/main/java/ru/itoltec/swypetris/Difficulty.kt) reads
+historical Easy, Medium and Hard result metadata only.
 
 | Test class | Level and behavior checked | Decision |
 | --- | --- | --- |
@@ -175,9 +250,9 @@ The original #62 baseline on 2026-09-28 had 12 JVM test classes with 65 JUnit me
 | `BackgroundStorageTest` | Android: bounded image import, private copy, persisted crop/toggle and invalid/missing content | Keep; exercises real bitmap and storage APIs. |
 | `BackgroundUiTest` | Android UI: pinch/drag, crop save/cancel, recreation and restored image | Keep; protects retained settings and game state. |
 | `BackgroundPickerTest` | Android UI: real DocumentsUI selection and result callback | Keep; scoped MediaStore fixture requires API 29+, picker supports app minSdk. |
-| `BackgroundRenderingTest` | Compose: portrait sizes, font scale, light/dark backgrounds and unchanged geometry/piece pixels | Keep; saves renders for inspection. |
-| `DifficultyTest` | JVM: Easy/Medium/Hard curves, late-game bounds, selected difficulty across rounds | Keep; covers current three-mode progression. |
-| `GameEngineTest` | JVM: movement, collision, rotation, drops, line clears, game over, bag, gravity | Add stacked-board ghost case; the original ghost check used an empty board. |
+| `BackgroundRenderingTest` | Compose portrait sizes, font scale, light/dark backgrounds and unchanged geometry/piece pixels | Compare captured pixels in memory. |
+| `DifficultyTest` | JVM legacy metadata lookups | `historicalMetadataIsRetained` preserves old results. Current play uses Marathon. |
+| `GameEngineTest` | JVM movement, collision, rotation, drops, line clears, game over, bag and gravity | Includes `ghostStopsAboveStackWithoutChangingGame` alongside empty-board checks. |
 | `CollisionCheckTest` | JVM: original projection/collision/landing/grounding equivalence across 37,800 positions and warmed collision/landing allocation budgets | Keep; detects geometry regressions and object churn without a timing threshold. |
 | `GameFeedbackTest` | JVM: command-to-feedback rules, global intensity, zero suppression and fixed-strength fallback | Keep; integration feedback test checks playback effects separately. |
 | `ThemeSoundGainTest` | JVM: per-event gain routing, Classic CLEAR outlier attenuation, finite positive attenuation bounds and fallback | Keep; numerical safety cannot establish perceived loudness or replace Pixel speaker/headphone audition. |
@@ -190,8 +265,8 @@ The original #62 baseline on 2026-09-28 had 12 JVM test classes with 65 JUnit me
 | `VictoryMotionTest` / `FireworkParticlesTest` | JVM: periodic timing, elapsed-time partitioning across wrap, spark rise/fall, outward deceleration, varied finite lifetimes and historical trail ordering | Keep; verifies motion contracts without pinning the previous renderer's ray coordinates or judging appearance. |
 | `FireworkRenderingTest` | Android opt-in: deterministic boundary frames, matched software/ART samples and real Activity motion clips/postcard | Keep explicit export/measurement; default skipped, no aesthetic oracle or extra animation clock. |
 | `PlaylistClockTest` | JVM: seeded shuffle, exact gaps, pause, legacy selection | Keep; injected clock avoids wall time. |
-| `RecordHistoryTest` | JVM: strict records per difficulty and legacy group | Keep; UI results test checks persistence and entry. |
-| `RewardsTest` | JVM: fruit thresholds, fixed line reward, cell-based gesture steps | Keep; all three are current rules, though the gesture case spans two areas. |
+| `RecordHistoryTest` | JVM chronological records, duplicate IDs, eligibility groups and cross-group score ordering | Preserve old difficulty groups separately from current records. |
+| `RewardsTest` | JVM fruit cycles, examples, scoring and movement | Keep captured-level and perfect-clear checks alongside movement bounds. |
 | `VictoryRulesTest` | JVM: threshold, overshoot, second round, victory over loss | Keep; state transitions are independent of the victory UI test. |
 | `AbsoluteVictoryRulesTest` | JVM: retired score boundary, normal spawning/loss and overflow-safe larger scores | Updated for endless play; no terminal score is introduced. |
 | `EndlessProgressionTest` | JVM: movement/scoring across 999,999 and subsequent ordinary rounds with unchanged gravity | Protects continuation beyond the retired cap. |
@@ -207,7 +282,7 @@ The original #62 baseline on 2026-09-28 had 12 JVM test classes with 65 JUnit me
 | `DigitalScoreRenderingTest` | Compose pixels: cached digits match the original renderer at the same origin for 20 value/size/color cases | Keep; checks live value updates, all digit masks, Long scores and geometry-cache invalidation. |
 | `ForegroundUiTest` | Android lifecycle: locked portrait board bounds, notification shade, task reuse, insets | Keep; requires system UI and Activity state. |
 | `GameFeedbackIntegrationTest` | Android integration: sound/vibration settings and single-event behavior | Keep; complements pure feedback rules. |
-| `VibrationSettingsTest` | Compose UI: 0/50/100% slider input, persisted intensity, narrow/tablet portrait screens and large fonts | Update fixture/name; retain every input, persistence and reachability assertion. |
+| `VibrationSettingsTest` | Compose UI, 0/50/100% slider input, persisted intensity, narrow/tablet portrait screens and large fonts | Protect input, persistence and reachability. |
 | `GameTimerTest` | Android model: injected scheduler, pause remainder, clear and terminal deadlines | Keep; deterministic despite Android model construction. |
 | `GameUiTest` | Compose UI: settings, controls, recreation, pause, record and layout | Keep; exercises user actions beyond model-only tests. |
 | `GestureDensityTest` | Compose input: pointer across spawn and pixel-to-dp conversion | Keep; device density behavior cannot be established by JVM gestures alone. |
@@ -229,10 +304,10 @@ The original #62 baseline on 2026-09-28 had 12 JVM test classes with 65 JUnit me
 | `SmokeTest` | Android UI: launch, new game, pause to menu, continue | Keep; runs on every app change and in full release regression. |
 | `StatisticsResetTest` | Android UI/storage: confirm versus cancel | Keep; protects destructive settings action. |
 | `VictoryThemeIntegrationTest` | Compose/model: victory continuation, random round themes, manual override, persistence, palettes, hints and large fonts | Keep; covers state and presentation together. |
-| `UpdateDownloadTest` | JVM: complete downloads, truncation, oversize, corruption, cancellation and untrusted URLs | Keep; verifies that partial or foreign downloads cannot become installable APKs. |
+| `UpdateDownloadTest` | JVM HTTP handling, redirects, bounds, integrity, cancellation and cleanup | Exercise the download helpers used in the signed fixture. The game opens the release page. |
 | `AppUpdatesTest` | Android: release metadata and update entry points | Keep; validates JSON/platform parsing and manual check visibility. |
 | `UpdateApkTest` | Android: package/version and malformed APK rejection | Keep; uses the real package parser. |
-| `AutomaticUpdatesTest` | Android UI: explicit consent, manual-only choice, preference persistence and disabling | Keep; exercises the real Activity and Settings switch across recreation. |
+| `AutomaticUpdatesTest` | Android UI, retired automatic consent and explicit choice | Old preferences cannot grant consent. |
 | `GameplayGeometryTest` | JVM: safe-top spawn alignment, visible bottom and insufficient available height | Keep; protects inset-derived board geometry independently of painting. |
 | `GestureHoldTest` | JVM: 300 ms readiness, one exchange per touch, early rotation, cancellation and jitter | Keep; protects gesture timing and replacement-piece isolation. |
 | `HiddenBufferTest` | JVM: hidden spawn/collision/ghost rows, partial lock, blocked spawn and collapse | Keep; preserves logical board boundaries beyond visible geometry. |
@@ -259,19 +334,41 @@ The original #62 baseline on 2026-09-28 had 12 JVM test classes with 65 JUnit me
 | `NextQueueTest` | Compose bounds: spawn-position preview and suppression when obstructed | Keep; separate from saved seven-bag ordering. |
 | `ShareAppTest` | Android QR/intent: canonical store/latest-release links and sharing | Keep; decoded content and platform payloads. |
 | `ShareDialogInteractionTest` | Compose touch/intent: Share without background dismissal | Keep; event propagation and chooser payload. |
-| `StartingLevelTest` | Compose/storage: slider, unclipped explanation, cumulative higher starts and unchanged Continue | Update selection; existing scenarios exercise the setting's contracts. |
+| `StartingLevelTest` | Compose slider, saved level, unclipped explanation, cumulative higher starts and unchanged Continue | Include in settings selection. |
 | `UpdateCheckTest` | Android policy/UI: playable fresh launch with equal/older/offline metadata, dismissible newer offers without consent/download, duplicate manual checks, persisted deadlines and safe messages | Keep; model/platform integration. |
-| `UpdateDeliveryRecoveryTest` | Android asynchronous delivery: retry and no installable partial file | Keep; cleanup and transition completion without a real download. |
-| `VictorySessionIntegrationTest` | Android model: round continuation, retained score/rules/time and one record | Keep; session/music transitions independent of visual geometry. |
+| `UpdateDeliveryRecoveryTest` | Android cleanup of retired downloads | `retiredDownloadIsRemovedWithoutChangingGameData` checks retained user settings. |
+| `VictorySessionIntegrationTest` | Android model, round continuation, retained score, rules, time and one record | Protect session and music transitions independently of visual geometry. |
+| `BlockAppearanceTest` | JVM connected block identity after locking, row removal and hidden lock-out | Preserve canonical cells and legacy fallback. |
+| `ConnectedMaterialRenderingTest` / `ConnectedSessionTest` | Android atlas rendering and session storage | Cover rotations, quadrants, format migration and invalid metadata. |
+| `FruitQuantityLabelTest` / `RecordRewardsTest` | JVM quantity labels and record awards | Keep compact units, cyclic awards and legacy caps distinct. |
+| `FruitHudEvidenceTest` / `ResultsHistoryIntegrationTest` | Android accessible HUD quantities and earned fruit per result | Check associations, fit, score examples and best card. |
+| `MenuMotionTest` / `MenuPresentationTest` / `MenuSkinTest` | JVM interpolation, phase wrapping, interaction priority and artist bindings | Preserve gameplay colors and standalone menu scope. |
+| `MenuControlSkinTest` / `MenuEdgeToEdgeTest` | Compose controls, semantics, dialogs and window coverage | Check native fallback, disabled states and RTL. |
+| `MenuLauncherTest` / `MenuThemeAcceptanceTest` | Android launcher assets, portrait theme layouts, state and navigation | Cover adaptive masks and both Continue states. |
+| `MenuFrameEvidenceTest` | Opt-in Activity measurements | Retain graphics, memory and lifecycle evidence at release. |
+| `AppearanceSettingsTest` / `WidePalettePickerTest` | Compose row actions and palette cards | Check single toggles, persistence, portrait widths and large fonts. |
+| `SessionQueueBehaviorSpec` | JVM saved seven-bag ordering and duplicate rejection | Preserve original draw order and reject corruption before mutation. |
+| `StoreComplianceTest` | Android installed permissions and GitHub release-page intent | Check the removal of in-game APK installation. |
+| `SignedUpdateScenarioTest` | Opt-in live GitHub APK integrity | Verify an older signed fixture after publication. |
 
 ## Tool test inventory
 
-These groups account for the existing coherent modules. Archived launcher/workflow
-contract tests do not authorize hosted execution.
+As reviewed for #359, [Invoke-LocalToolTests.ps1](tools/Invoke-LocalToolTests.ps1)
+discovers 35 Pester files and [run_local_tool_tests.py](tools/ci/run_local_tool_tests.py)
+selects 13 of 14 Python test modules. The retired cloud launcher module stays
+out of the ordinary suite. The following groups include the fixtures used for
+the [isolated workflow](tools/tests/HarnessWorkflow.Tests.ps1).
 
 | Modules | Regression purpose and decision |
 | --- | --- |
-| `tools/tests/GitHub-Api.Tests.ps1` | Keep: API payloads, branch/PR/project operations and readiness failure boundaries. |
+| `tools/tests/GitHub-Api.Tests.ps1`, `IssueGraph.Tests.ps1`, `IssueLinks.Tests.ps1`, `IssueOperations.Tests.ps1`, `IssueRelations.Tests.ps1`, `ProjectReader.Tests.ps1` | Verify API payloads, graph pagination, ownership, scoped writes and replay. |
+| `EpicContributions.Tests.ps1`, `EpicDelivery.Tests.ps1` | Verify original contributions, route, integration checks and post-merge handling. |
+| `TaskSummary.Tests.ps1`, `HandoffLineage.Tests.ps1`, `HandoffStore.Tests.ps1` | Check private schema, delivery, conflicts and recovery. |
+| `GuidanceChecks.Tests.ps1`, `TaskGuidance.Tests.ps1`, `TaskGuidanceCli.Tests.ps1` | Check advisory scope, stale inputs, service failures and read-only behavior. |
+| `HarnessDelivery.Tests.ps1`, `HarnessWorkflow.Tests.ps1`, `test_harness_workflow.py` | Simulate delivery, interruption and recovery with isolated data. |
+| `Delivery-Environment.Tests.ps1`, `DirectInstrumentation.Tests.ps1`, `Emulator-Readiness.Tests.ps1`, `Verification-Preflight.Tests.ps1` | Check Windows tools, emulator preparation and blocked preflights. |
+| `Promotion-Coverage.Tests.ps1`, `SonarReceipt.Tests.ps1`, `test_check_plan.py`, `test_verification_checkpoint.py` | Check stage selection, checkpoint integrity, promotion and fresh analysis. |
+| `Public-Provenance.Tests.ps1`, `Public-Readback.Tests.ps1`, `ReleaseAcceptance.Tests.ps1`, `ScenarioAcceptance.Tests.ps1`, `ChannelAcceptance.Tests.ps1` | Check allowlisted public data, legacy readers, release identity, activated cases and independent channel states. |
 | `tools/tests/Verification.Tests.ps1`, `LocalVerification.Tests.ps1`, `ExecutionProfile.Tests.ps1` | Keep: selections, fresh/cached XML, exact head/base and hashes, local host budgets and diagnostics. |
 | `tools/tests/Release-Verification.Tests.ps1`, `Release-SigningRestore.Tests.ps1`, `Release-Transaction.Tests.ps1`, `Release-Local.Tests.ps1` | Keep: signatures/certificates, private-key restoration, transaction safety, local provenance and immutable publication. |
 | `tools/tests/Development-Workflow.Tests.ps1` | Keep: observed intervals, unknown/unfinished time and reports. |
@@ -283,7 +380,7 @@ contract tests do not authorize hosted execution.
 
 ## Finite audit and behavior map (#205)
 
-The inventory accounts for 31 JVM and 49 Android test classes; fixture helpers
+This historical #205 snapshot covered 31 JVM and 49 Android test classes. Fixture helpers
 are not additional tests. Review starts from merged #248
 (`3edb6c280c6ecc43e4309d0390413bd5d83bf575`), without inherited uncommitted app
 changes. Run summaries identify subsequent tested heads.
@@ -329,6 +426,13 @@ Known remaining gaps: exact visual rendering on physical devices and broad devic
 
 ## Signed update checks (#115)
 
-Follow [publishing/UPDATES.md](publishing/UPDATES.md) for the signed old-to-new installer checks in addition to the automated suites. Use an isolated Android 11/API 30 emulator and the API 35 emulator, selecting each adb serial explicitly. Store fixtures, installer-result XML, UI hierarchies, and before/after preferences/session files under ignored `app/build/verification`. Preserve the actual terminal status and installed version; adb installation of the baseline alone does not exercise self-update.
+[Current update checks](publishing/UPDATES.md#verification) cover release-page
+navigation, user consent, original-signer package replacement with retained data
+and the postpublication integrity fixture. See [Required release scenarios](#required-release-scenarios).
 
-The installed SDK manager wrapper delegates to Android CLI. On this Windows setup, the verified package-install form is `android.exe --no-metrics --sdk=<SDK-directory> sdk install --ignore-outdated-xmls system-images/android-30/default/x86_64`. The legacy semicolon-separated package argument was split by that wrapper and did not install the image; direct Android CLI with the slash-separated package path succeeded. Create the isolated AVD with `avdmanager.bat create avd --name SwypetrisUpdate30 --package 'system-images;android-30;default;x86_64' --device pixel_2`, then wait for `adb -s <serial> shell getprop sys.boot_completed` to report `1` before running tests.
+**Historical scope.** The #115 Android 11/API 30 and Android 15/API 35 fixtures
+exercised the former in-game installer. They retained installer-result XML,
+UI hierarchies and before/after preferences and sessions. On that Windows
+setup, the Android CLI accepted the slash-separated API 30 image path while
+the wrapper split a legacy semicolon-separated argument. The installer was
+removed in 1.11.3. Those setup steps and installer callbacks no longer apply.

@@ -1,33 +1,42 @@
 # Issue project synchronization
 
-Repository issues and GitHub Project items are separate lists. Project views may
-also hide existing items through filters, or items may be archived.
+Use the repository's existing authenticated local API client for [RoyMatus/Swypetris](https://github.com/RoyMatus/Swypetris) and [RoyMatus Project 7](https://github.com/users/RoyMatus/projects/7). Check owner, URL and global ID `PVT_kwHOAPYCks4Bk5rX` before any write. Another owner's Project 7 is unrelated. Keep credentials private. Never expand permissions implicitly or dispatch the archived `project-sync.yml` workflow.
 
-Inspect membership and view filters without changing anything:
+## Inspect without changes
 
 ```powershell
 ./tools/Sync-IssueProject.ps1 -Inspect
+./tools/Sync-IssueProject.ps1 -Inspect -IssueNumbers 345,357
+./tools/Update-Issue.ps1 -IssueNumber 357 -Inspect -IncludeContent -ListOptions
 ```
 
-Preview and then repair missing or archived open issues:
+The first command compares open repository issues with board membership and view filters. A restrictive view can hide an existing item. The second returns the scoped issue graph including native links, comments, Project fields and availability. Check `Relations.Findings`, `Relations.OutsideScope`, `Complete` and per-row errors. Expand **read** scope when a parent or dependency is missing. An external relationship never expands write authorization. Use the third command to review the available metadata options. Keep `-Inspect` separate from `-WhatIf` and mutations.
+
+After `ProjectAccessError`, report the access limitation once and stop all Project operations until credentials change. Continue independent inspection with `./tools/Get-TaskGuidance.ps1 -Number 357 -SkipProject` or `-Offline`. Mark unavailable fields as unknown. Resolve partial pagination, duplicate items, unexpected identities and changed field definitions before writing.
+
+## Reconcile a named scope
+
+Use this after creation, reopening or an interrupted delivery. Supply only the actual authorized positive issue numbers, each once, in `$numbers`. Check the preview against the intended changes before applying. There is no board-wide write mode.
 
 ```powershell
-./tools/Sync-IssueProject.ps1 -WhatIf
-./tools/Sync-IssueProject.ps1
+./tools/Sync-IssueProject.ps1 -IssueNumbers $numbers -WhatIf
+./tools/Sync-IssueProject.ps1 -IssueNumbers $numbers
+./tools/Sync-IssueProject.ps1 -IssueNumbers $numbers -Inspect
 ```
 
-The script handles pagination, excludes pull requests, avoids duplicate items,
-and verifies membership and status after each write. Open issues with no Status
-or a stale `Done` Status receive `Backlog`; existing active statuses, including
-`On Hold`, are preserved. This catches reopened issues whose project Status was
-not reset by the built-in closed-issue workflow.
-It does not change view filters or add closed issues. Use `Update-Issue.ps1`
-for Status, Work Type, and Priority changes after membership is established.
+| Observed state | Permitted repair |
+| --- | --- |
+| Open, missing or archived | Add or unarchive the card. Supply Backlog for a missing status or stale Done. Preserve active work. |
+| Explicit On Hold or cancelled with `not_planned` | Preserve the decision. |
+| Closed child or standalone issue | Require completed closure and one native merged closing PR on main in this repository. Repair membership and Done. |
+| Closed parent | Inspect the ordered native children and their delivery first. Reconcile this parent by itself with `-ReconcileEpic`. |
 
-## Local credentials and reconciliation
+For a completed epic, preview `./tools/Sync-IssueProject.ps1 -IssueNumbers $epic -ReconcileEpic -WhatIf`. Verify all child deliveries and the parent's completed closure. Apply the same command without `-WhatIf`, then use `-Inspect -IssueNumbers $epic` to re-read the parent. The children are evidence inputs only. The command does not close issues or post comments.
 
-Run the script locally after issue creation/reopening or when reconciling an epic; there is no daily GitHub Actions schedule. Use the repository API client's existing authenticated local credential flow with access to the repository and user project. A classic personal access token needs `repo` and `project`; never print or commit credentials or expand access implicitly.
+## Recover after interruption
 
-Confirm `RemainingIssues` is empty after a repair. A restrictive view can still hide existing items, so inspect reported `Views` before changing it. If Project access fails, report it once and stop Project operations until credentials change. Do not dispatch the archived `project-sync.yml` workflow.
+Review `Actions`, `Confirmed`, `RemainingIssues` and `RemainingStatusIssues` on a scoped repair. Verify each target through the API. Account for intentional holds and cancellations before treating residual entries as defects. The writer validates the whole requested scope before starting and checks each mutation against fresh facts. A timeout may follow a committed write. Preserve confirmed operations, re-read the original targets and preview only the remaining changes. Stop on a changed item, status, native link or conflicting comment.
 
-Run offline membership/status checks with `pwsh -NoProfile -File tools/tests/Sync-IssueProject.Checks.ps1`.
+For issue metadata, linked branches, explicit status transitions and completion comments use [the delivery workflow](../publishing/DEVELOPMENT-WORKFLOW.md). `Update-Issue.ps1` supports additive `-AddLabels` and `-AddAssignees`, plus `-ParentIssueNumber`, `-BlockedByIssueNumbers` and `-BlocksIssueNumbers` for actual relationships. Recheck both ends and native order after changes. Reuse identical completion text and the verified `-PullRequestUrl` when reconciling a lost response. In the [synthetic closed-in-Testing case](tests/HarnessDelivery.Tests.ps1), one comment and one status change completed the delivery. Replay issued no further writes.
+
+Offline fixtures include [membership and status checks](tests/Sync-IssueProject.Checks.ps1) and the [recovery contract](tests/fixtures/harness/README.md). Their synthetic issue numbers never identify repair targets.
