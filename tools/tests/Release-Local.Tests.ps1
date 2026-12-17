@@ -125,7 +125,23 @@ Describe 'Explicit local publication' {
         $proof = New-Proof
         $directory = Join-Path $TestDrive 'release'
         New-Item -ItemType Directory -Path $directory -Force | Out-Null
-        foreach ($name in @('Swypetris.apk','update.json','SHA256SUMS.txt','local-release-provenance.json')) { Set-Content (Join-Path $directory $name) 'fixture' }
+        $proof.package = 'ru.itoltec.swypetris'
+        $proof.versionCode = 12
+        $proof.gate = 'Full'
+        $proof.smoke.model = 'local-only'
+        $null = New-Item -ItemType Directory -Path "$directory/smoke","$directory/regression" -Force
+        foreach ($name in 'Swypetris.apk','Swypetris-1.2.3.aab','SHA256SUMS.txt','smoke/logcat.txt') { Set-Content (Join-Path $directory $name) 'fixture' }
+        @{versionCode=12;versionName=$proof.version;sha256=(Get-LocalReleaseArtifact "$directory/Swypetris.apk").sha256} |
+            ConvertTo-Json | Set-Content "$directory/update.json"
+        @{mode='Full';result='passed';head=$proof.commit} | ConvertTo-Json | Set-Content "$directory/regression/evidence.json"
+        @{commit=$proof.commit;result='passed';version=$proof.version;roles=@(
+            foreach ($role in 'app','upload') { @{role=$role;certificateSha256=$proof.certificates.$role} }
+        )} | ConvertTo-Json -Depth 4 | Set-Content "$directory/signed-build.json"
+        Set-Content "$directory/smoke/observations.json" '["signed release launch, settings, game, pause/continue passed"]'
+        $proof.artifacts = @($proof.artifacts | ForEach-Object { Get-LocalReleaseArtifact (Join-Path $directory $_.name) })
+        $proof.smoke.files = @($proof.smoke.files | ForEach-Object { Get-LocalReleaseArtifact (Join-Path $directory 'smoke' $_.name) })
+        $proof.regressionSha256 = (Get-LocalReleaseArtifact "$directory/regression/evidence.json").sha256
+        $proof.buildSha256 = (Get-LocalReleaseArtifact "$directory/signed-build.json").sha256
         Mock Assert-LocalReleaseMain {}
         Mock Invoke-GitHubRest {
             param($Client,$Method,$Path,$Body)
@@ -137,7 +153,13 @@ Describe 'Explicit local publication' {
             if ($Method -eq 'Patch') { return @{id=23;draft=$false;tag_name='v1.2.3'} }
         }
         Mock Invoke-RestMethod {
-            param($Uri,$InFile)
+            param($Uri,$InFile,$Body)
+            if ($Body) {
+                if ($InFile -or $Body -isnot [byte[]] -or $Uri -notlike '*name=local-release-provenance.json') { throw 'Unexpected upload' }
+                $json = [Text.Encoding]::UTF8.GetString($Body)
+                if (($json | ConvertFrom-Json).schema -ne 2 -or $json -match 'serial|model|local-only|logcat|emulator') { throw 'Private metadata' }
+                return @{name='local-release-provenance.json';size=$Body.Length;digest=('sha256:' + [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($Body)).ToLowerInvariant())}
+            }
             @{name=[IO.Path]::GetFileName($InFile);size=(Get-Item $InFile).Length;digest=('sha256:' + (Get-FileHash $InFile).Hash.ToLowerInvariant())}
         }
     }
@@ -159,11 +181,36 @@ Describe 'Explicit local publication' {
         { Invoke-LocalReleasePublication @{} $TestDrive $proof $directory 'notes' } | Should -Throw '*Unavailable*'
         Should -Invoke Invoke-GitHubRest -Times 0 -ParameterFilter { $Method -ne 'Get' }
     }
+    It 'never sends the original runtime proof to the upload endpoint' {
+        $proof | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $directory 'local-release-provenance.json')
+        $null = Invoke-LocalReleasePublication @{} $TestDrive $proof $directory 'notes'
+        Should -Invoke Invoke-RestMethod -Times 0 -Exactly -ParameterFilter {
+            $InFile -and [IO.Path]::GetFileName($InFile) -ceq 'local-release-provenance.json'
+        }
+    }
     It 'uploads all four assets before making the draft public' {
         $published = Invoke-LocalReleasePublication @{} $TestDrive $proof $directory 'notes'
         $published.draft | Should -BeFalse
         Should -Invoke Invoke-RestMethod -Times 4 -Exactly
+        Should -Invoke Invoke-RestMethod -Times 1 -Exactly -ParameterFilter { $Body -is [byte[]] }
         Should -Invoke Invoke-GitHubRest -Times 1 -Exactly -ParameterFilter { $Method -eq 'Patch' }
+    }
+    It 'blocks <_> substitution before creating a tag' -ForEach @(
+        'signed-build.json','regression/evidence.json','smoke/logcat.txt','Swypetris.apk','update.json'
+    ) {
+        $file = $_
+        Set-Content (Join-Path $directory $file) 'changed'
+        { Invoke-LocalReleasePublication @{} $TestDrive $proof $directory 'notes' } | Should -Throw '*mismatch*'
+        Should -Invoke Invoke-GitHubRest -Times 0
+    }
+    It 'rejects a failed runtime with a refreshed file hash' {
+        Set-Content "$directory/smoke/observations.json" '["failed"]'
+        $proof.smoke.files[0] = Get-LocalReleaseArtifact "$directory/smoke/observations.json"
+        { Invoke-LocalReleasePublication @{} $TestDrive $proof $directory 'notes' } | Should -Throw '*signed runtime*'
+    }
+    It 'blocks an old private proof even for preview' {
+        { Invoke-LocalReleasePublication @{} $TestDrive (New-Proof) $directory 'notes' -WhatIf } | Should -Throw
+        Should -Invoke Invoke-GitHubRest -Times 0
     }
     It 'leaves the draft unpublished if any upload digest mismatches' {
         Mock Invoke-RestMethod { @{name='Swypetris.apk';size=1;digest='sha256:bad'} }

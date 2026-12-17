@@ -1,4 +1,6 @@
 # Local evidence is an operator-controlled record, not an independent attestation.
+. (Join-Path $PSScriptRoot 'Public-Provenance.ps1')
+
 function Assert-LocalReleaseProvenance {
     param([object]$Proof, [string]$Commit, [string]$Version)
     if ($Proof.schema -ne 1 -or $Proof.kind -cne 'swypetris-local-release' -or
@@ -85,10 +87,46 @@ function Reset-LocalReleaseApp {
     }
 }
 
+function Assert-ReleaseSnapshot {
+    param($Proof, [string]$Directory)
+    Assert-LocalReleaseProvenance $Proof $Proof.commit $Proof.version
+    foreach ($entry in $Proof.artifacts) { Assert-LocalReleaseArtifact $entry (Join-Path $Directory $entry.name) }
+    foreach ($entry in $Proof.smoke.files) {
+        Assert-LocalReleaseArtifact $entry (Join-Path $Directory 'smoke' $entry.name)
+    }
+    $buildPath = Join-Path $Directory 'signed-build.json'
+    $gatePath = Join-Path $Directory 'regression/evidence.json'
+    if ((Get-FileHash -LiteralPath $buildPath).Hash.ToLowerInvariant() -cne $Proof.buildSha256 -or
+        (Get-FileHash -LiteralPath $gatePath).Hash.ToLowerInvariant() -cne $Proof.regressionSha256) {
+        throw 'Signed build or regression evidence hash mismatch.'
+    }
+    $build = Get-Content -Raw -LiteralPath $buildPath | ConvertFrom-Json
+    $gate = Get-Content -Raw -LiteralPath $gatePath | ConvertFrom-Json
+    $update = Get-Content -Raw -LiteralPath (Join-Path $Directory 'update.json') | ConvertFrom-Json
+    $observations = Get-Content -Raw -LiteralPath (Join-Path $Directory 'smoke/observations.json') | ConvertFrom-Json -NoEnumerate
+    if ($build.result -cne 'passed' -or $build.version -cne $Proof.version -or $build.commit -cne $Proof.commit -or
+        $gate.result -cne 'passed' -or $gate.head -cne $Proof.commit -or $gate.mode -cne 'Full' -or
+        $update.versionName -cne $Proof.version -or $update.versionCode -ne $Proof.versionCode -or
+        $update.sha256 -cne ($Proof.artifacts | Where-Object name -CEQ 'Swypetris.apk').sha256 -or
+        $observations -isnot [array] -or $observations[-1] -cne 'signed release launch, settings, game, pause/continue passed') {
+        throw 'Release snapshot does not match the verified build, Full gate or signed runtime.'
+    }
+    foreach ($role in 'app','upload') {
+        $matchesForRole = @($build.roles | Where-Object role -CEQ $role)
+        if ($matchesForRole.Count -ne 1 -or $matchesForRole[0].certificateSha256 -cne $Proof.certificates.$role) {
+            throw 'Release signing certificate differs from build evidence.'
+        }
+    }
+}
+
 function Invoke-LocalReleasePublication {
     [CmdletBinding(SupportsShouldProcess)]
     param([object]$Client, [string]$Project, [object]$Proof, [string]$Directory, [string]$Notes)
 $tag = 'v' + $proof.version
+Assert-ReleaseSnapshot $proof $directory
+# Never pass the operator's proof path to an upload. Hold the validated
+# allowlisted document in memory, including during a publication preview.
+[byte[]]$publicBytes = ConvertTo-PublicReleaseBytes -Proof $proof
 # Only 404 means absent. Authorization, network and service errors stop publication.
 foreach ($path in @("git/ref/tags/$tag", "releases/tags/$tag")) {
     $found = $null
@@ -105,10 +143,20 @@ $release = Invoke-GitHubRest -Client $client -Method Post -Path 'releases' -Body
 if ($release.id -le 0 -or !$release.draft -or $release.tag_name -cne $tag) { throw 'Draft release creation returned unexpected identity.' }
 # Fixed upload host and repository; never trust a response-provided upload URL with credentials.
 foreach ($name in @('Swypetris.apk','update.json','SHA256SUMS.txt','local-release-provenance.json')) {
-    $file = Join-Path $directory $name
-    $asset = Invoke-RestMethod -Method Post -Uri "https://uploads.github.com/repos/RoyMatus/Swypetris/releases/$($release.id)/assets?name=$name" -Headers $client.Headers -ContentType 'application/octet-stream' -InFile $file -MaximumRedirection 0
-    $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($asset.name -cne $name -or $asset.size -ne (Get-Item -LiteralPath $file).Length -or $asset.digest -cne "sha256:$hash") {
+    if ($name -ceq 'local-release-provenance.json') {
+        $payload = @{ Body=$publicBytes }
+        $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($publicBytes)).ToLowerInvariant()
+        $size = $publicBytes.Length
+    } else {
+        $entry = $proof.artifacts | Where-Object name -CEQ $name
+        $file = Join-Path $directory $name
+        Assert-LocalReleaseArtifact $entry $file
+        $payload = @{ InFile=$file }
+        $hash = $entry.sha256
+        $size = $entry.size
+    }
+    $asset = Invoke-RestMethod -Method Post -Uri "https://uploads.github.com/repos/RoyMatus/Swypetris/releases/$($release.id)/assets?name=$name" -Headers $client.Headers -ContentType 'application/octet-stream' @payload -MaximumRedirection 0
+    if ($asset.name -cne $name -or $asset.size -ne $size -or $asset.digest -cne "sha256:$hash") {
         throw 'Uploaded draft asset mismatch; draft and tag retained for diagnosis, never overwritten automatically.'
     }
 }
