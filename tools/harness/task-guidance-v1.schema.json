@@ -1,0 +1,170 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [ "schema", "repository", "number", "advisoryOnly", "sources", "git", "coordination", "checks", "release", "gaps", "complete" ],
+  "properties": {
+    "schema": {
+      "const": 1
+    },
+    "repository": {
+      "const": "RoyMatus/Swypetris"
+    },
+    "number": {"type":"integer"},
+    "advisoryOnly": {
+      "const": true
+    },
+    "sources": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [ "gitHub", "commit", "handoffs", "profile" ],
+      "properties": {
+        "gitHub": {
+          "type": [ "string", "null" ]
+        },
+        "commit": {
+          "type": [ "string", "null" ]
+        },
+        "handoffs": {
+          "type": "array",
+          "items": {"type":"string"}
+        },
+        "profile": {
+          "type": [ "string", "null" ]
+        }
+      }
+    },
+    "git": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [ "head", "base", "main", "branch", "dirty", "mode" ],
+      "properties": {
+        "head": {
+          "type": [ "string", "null" ]
+        },
+        "base": {
+          "type": [ "string", "null" ]
+        },
+        "main": {
+          "type": [ "string", "null" ]
+        },
+        "branch": {
+          "type": [ "string", "null" ]
+        },
+        "dirty": {
+          "type": [ "boolean", "null" ]
+        },
+        "mode": {
+          "enum": [ "Sequential", "Integrated", "Unknown" ]
+        }
+      }
+    },
+    "coordination": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [ "state", "children", "tasks", "candidates", "conflicts", "gaps", "next", "complete" ],
+      "properties": {
+        "state": {"type":"string"},
+        "children": {
+          "type": "array",
+          "items": {"type":"integer"}
+        },
+        "tasks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [ "number", "state", "blockers", "ownedFiles", "linkedBranches", "commits", "gaps", "action" ],
+            "properties": {
+              "number": {"type":"integer"},
+              "state": {"type":"string"},
+              "blockers": {
+                "type": "array",
+                "items": {"type":"integer"}
+              },
+              "ownedFiles": {
+                "type": "array",
+                "items": {"type":"string"}
+              },
+              "linkedBranches": {
+                "type": "array",
+                "items": {"type":"string"}
+              },
+              "commits": {
+                "type": "array",
+                "items": {"type":"string"}
+              },
+              "gaps": {
+                "type": "array",
+                "items": {"type":"string"}
+              },
+              "action": {"type":"string"}
+            }
+          }
+        },
+        "candidates": {
+          "type": "array",
+          "items": {"type":"integer"}
+        },
+        "conflicts": {
+          "type": "array",
+          "items": {"type":"string"}
+        },
+        "gaps": {
+          "type": "array",
+          "items": {"type":"string"}
+        },
+        "next": {"type":"string"},
+        "complete": {"type":"boolean"}
+      }
+    },
+    "checks": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [ "state", "stages", "reasons", "reuse", "gaps", "observedUtc" ],
+      "properties": {
+        "state": {
+          "enum": [ "Fresh", "Reused", "Failed", "Interrupted", "Stale", "Unavailable", "Unknown" ]
+        },
+        "stages": {
+          "type": "array",
+          "items": {"type":"string"}
+        },
+        "reasons": {
+          "type": "array",
+          "items": {"type":"string"}
+        },
+        "reuse": {
+          "type": "array",
+          "items": {"type":"string"}
+        },
+        "gaps": {
+          "type": "array",
+          "items": {"type":"string"}
+        },
+        "observedUtc": {
+          "type": [ "string", "null" ]
+        }
+      }
+    },
+    "release": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [ "gitHub", "ruStore", "publicFiles", "postPassed", "advisoryOnly" ],
+      "properties": {
+        "gitHub": {"type":"string"},
+        "ruStore": {"type":"string"},
+        "publicFiles": {"type":"boolean"},
+        "postPassed": {"type":"boolean"},
+        "advisoryOnly": {
+          "const": true
+        }
+      }
+    },
+    "gaps": {
+      "type": "array",
+      "items": {"type":"string"}
+    },
+    "complete": {"type":"boolean"}
+  }
+}

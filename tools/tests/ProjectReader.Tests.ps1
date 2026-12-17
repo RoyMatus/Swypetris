@@ -1,8 +1,16 @@
 BeforeAll {
     $moduleRoot = New-Item -ItemType Directory -Path (Join-Path $TestDrive 'harness')
     Copy-Item (Join-Path $PSScriptRoot '../harness/ProjectReader.psm1') $moduleRoot
-    'function Invoke-GitHubGraphQL($Client,$Query,$Variables) { throw "Unexpected GraphQL call" }' |
-        Set-Content (Join-Path $TestDrive 'GitHub-Api.psm1')
+    # Bind the fake transport to this fixture even when the real reader is loaded.
+    @'
+function Invoke-GitHubGraphQL($Client,$Query,$Variables) {
+    $Client.Requests.Add(@{query=$Query;variables=$Variables})
+    $reply = $Client.Pages[$Client.Requests.Count-1]
+    if ($reply -is [string]) { throw $reply }
+    if (!$reply) { throw 'Unexpected extra request' }
+    $reply
+}
+'@ | Set-Content (Join-Path $TestDrive 'GitHub-Api.psm1')
     $reader = Import-Module (Join-Path $moduleRoot 'ProjectReader.psm1') -PassThru
 
     function New-ReaderPage {
@@ -44,14 +52,6 @@ Describe 'Verified Swypetris Project membership' {
             Repository='RoyMatus/Swypetris';Pages=@($page);Requests=[Collections.Generic.List[object]]::new()
         }
         $arguments = @{Client=$client; IssueNumber=350; IssueId='issue'}
-        Mock Invoke-GitHubGraphQL -ModuleName ProjectReader {
-            param($Client,$Query,$Variables)
-            $Client.Requests.Add(@{query=$Query;variables=$Variables})
-            $reply = $Client.Pages[$Client.Requests.Count-1]
-            if ($reply -is [string]) { throw $reply }
-            if (!$reply) { throw 'Unexpected extra request' }
-            $reply
-        }
     }
     It 'reads archived membership on a later page with all fields and view filters' {
         $items.nodes = @()
